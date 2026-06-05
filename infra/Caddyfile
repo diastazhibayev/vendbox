@@ -1,0 +1,47 @@
+# Hotel Vend — Caddy reverse proxy
+# Replace yourdomain.com with your actual domain.
+# Caddy automatically obtains and renews SSL certificates via Let's Encrypt.
+#
+# For local testing without a domain, replace the site addresses with
+# http://localhost, http://localhost:8080, etc. and remove the https:// lines.
+
+# Customer Web App — main storefront
+app.yourdomain.com {
+    # Proxy API calls to backend
+    handle /api/* {
+        reverse_proxy backend:3000
+    }
+    # Serve the React SPA
+    handle {
+        reverse_proxy web:80
+    }
+    encode gzip
+}
+
+# Restock App — hotel worker panel
+restock.yourdomain.com {
+    handle /api/* {
+        reverse_proxy backend:3000
+    }
+    handle {
+        reverse_proxy restock:80
+    }
+    encode gzip
+}
+
+# Stats Dashboard — owner/manager analytics
+stats.yourdomain.com {
+    handle /api/* {
+        reverse_proxy backend:3000
+    }
+    handle {
+        reverse_proxy stats:80
+    }
+    encode gzip
+}
+
+# Direct API access (optional — for debugging / mobile apps)
+api.yourdomain.com {
+    reverse_proxy backend:3000
+    encode gzip
+}

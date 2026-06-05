@@ -1,0 +1,143 @@
+services:
+  # ─────────────────────────────────────────
+  # Infrastructure
+  # ─────────────────────────────────────────
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
+      POSTGRES_DB: ${POSTGRES_DB:-hotelvend}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  emqx:
+    image: emqx/emqx:5.6.0
+    restart: unless-stopped
+    environment:
+      EMQX_NODE_NAME: emqx@localhost
+    ports:
+      - "1883:1883"      # MQTT
+      - "8083:8083"      # MQTT over WebSocket
+      - "18083:18083"    # EMQX Dashboard (admin/public by default)
+    volumes:
+      - emqx_data:/opt/emqx/data
+
+  # ─────────────────────────────────────────
+  # Run DB migrations once before backend starts
+  # ─────────────────────────────────────────
+  migrate:
+    build:
+      context: ..
+      dockerfile: apps/backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-hotelvend}
+    command: ["npx", "prisma", "migrate", "deploy"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+
+  seed:
+    build:
+      context: ..
+      dockerfile: apps/backend/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-hotelvend}
+    command: ["sh", "-c", "npx tsx prisma/seed.ts"]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    profiles:
+      - seed
+
+  # ─────────────────────────────────────────
+  # Applications
+  # ─────────────────────────────────────────
+  backend:
+    build:
+      context: ..
+      dockerfile: apps/backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-hotelvend}
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      PORT: 3000
+      NODE_ENV: production
+      CORS_ORIGINS: ${CORS_ORIGINS:-*}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+  web:
+    build:
+      context: ..
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - backend
+
+  restock:
+    build:
+      context: ..
+      dockerfile: apps/restock/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - backend
+
+  stats:
+    build:
+      context: ..
+      dockerfile: apps/stats/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - backend
+
+  # ─────────────────────────────────────────
+  # Reverse proxy with auto-SSL
+  # ─────────────────────────────────────────
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - restock
+      - stats
+      - backend
+
+volumes:
+  postgres_data:
+  redis_data:
+  emqx_data:
+  caddy_data:
+  caddy_config:

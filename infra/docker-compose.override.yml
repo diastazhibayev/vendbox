@@ -1,0 +1,38 @@
+# Local testing overrides — applied automatically by docker compose.
+# Exposes each app on its own port so you can access without Caddy/SSL.
+#
+#   http://localhost:3000  — Backend API
+#   http://localhost:8080  — Customer Web App
+#   http://localhost:8081  — Restock App (login: worker@hotel.kz / worker123)
+#   http://localhost:8082  — Stats Dashboard (login: admin@hotel.kz / admin123)
+
+services:
+  backend:
+    ports:
+      - "3000:3000"
+
+  web:
+    ports:
+      - "8080:80"
+
+  restock:
+    ports:
+      - "8081:80"
+
+  stats:
+    ports:
+      - "8082:80"
+
+  # Fix migrate service: use prisma from node_modules (now a prod dep)
+  migrate:
+    command: ["sh", "-c", "npx prisma migrate deploy"]
+
+  # Disable Caddy locally — we access apps directly via ports above
+  caddy:
+    profiles:
+      - production
+
+  # Disable EMQX locally — MQTT not implemented yet
+  emqx:
+    profiles:
+      - production

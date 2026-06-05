@@ -1,0 +1,115 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Hotel {
+  id        String   @id @default(cuid())
+  name      String
+  address   String?
+  createdAt DateTime @default(now()) @map("created_at")
+
+  boxes Box[]
+  staff Staff[]
+
+  @@map("hotels")
+}
+
+model Box {
+  id              String    @id @default(cuid())
+  macAddress      String    @unique @map("mac_address")
+  model           String    @default("mswbh")
+  hotelId         String    @map("hotel_id")
+  location        String?
+  status          String    @default("offline")
+  firmwareVersion String?   @map("firmware_version")
+  lastSeenAt      DateTime? @map("last_seen_at")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  hotel        Hotel         @relation(fields: [hotelId], references: [id])
+  slots        Slot[]
+  orders       Order[]
+  deviceEvents DeviceEvent[]
+
+  @@map("boxes")
+}
+
+model Slot {
+  id          String   @id @default(cuid())
+  boxId       String   @map("box_id")
+  slotNumber  Int      @map("slot_number")
+  status      String   @default("empty")
+  productId   String?  @map("product_id")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  box     Box      @relation(fields: [boxId], references: [id])
+  product Product? @relation(fields: [productId], references: [id])
+  orders  Order[]
+
+  @@unique([boxId, slotNumber])
+  @@map("slots")
+}
+
+model Product {
+  id          String   @id @default(cuid())
+  name        String
+  price       Decimal  @db.Decimal(10, 2)
+  currency    String   @default("KZT")
+  imageUrl    String?  @map("image_url")
+  description String?
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  slots Slot[]
+
+  @@map("products")
+}
+
+model Order {
+  id            String    @id @default(cuid())
+  boxId         String    @map("box_id")
+  slotId        String    @map("slot_id")
+  productId     String    @map("product_id")
+  status        String    @default("pending")
+  paymentMethod String?   @map("payment_method")
+  paymentId     String?   @map("payment_id")
+  amount        Decimal   @db.Decimal(10, 2)
+  currency      String    @default("KZT")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  paidAt        DateTime? @map("paid_at")
+  dispensedAt   DateTime? @map("dispensed_at")
+
+  box  Box  @relation(fields: [boxId], references: [id])
+  slot Slot @relation(fields: [slotId], references: [id])
+
+  @@map("orders")
+}
+
+model DeviceEvent {
+  id        String   @id @default(cuid())
+  boxId     String   @map("box_id")
+  eventType String   @map("event_type")
+  payload   Json
+  createdAt DateTime @default(now()) @map("created_at")
+
+  box Box @relation(fields: [boxId], references: [id])
+
+  @@map("device_events")
+}
+
+model Staff {
+  id           String   @id @default(cuid())
+  hotelId      String?  @map("hotel_id")
+  email        String   @unique
+  passwordHash String   @map("password_hash")
+  role         String
+  name         String
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  hotel Hotel? @relation(fields: [hotelId], references: [id])
+
+  @@map("staff")
+}

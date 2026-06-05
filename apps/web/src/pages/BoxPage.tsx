@@ -1,0 +1,104 @@
+import { useState } from 'react'
+import { useParams, useNavigate } from 'react-router-dom'
+import { useQuery, useMutation } from '@tanstack/react-query'
+import { api, type Slot } from '../lib/api'
+
+function SlotCard({ slot, onBuy, loading }: { slot: Slot; onBuy: () => void; loading: boolean }) {
+  if (!slot.product || slot.status === 'empty' || slot.status === 'locked') {
+    return (
+      <div className="border border-gray-200 rounded-xl p-3 flex flex-col items-center justify-center min-h-[140px] bg-gray-50">
+        <span className="text-2xl">📦</span>
+        <span className="text-xs text-gray-400 mt-1">Слот {slot.slotNumber}</span>
+        <span className="text-xs text-gray-400">{slot.status === 'locked' ? 'Заблокирован' : 'Пусто'}</span>
+      </div>
+    )
+  }
+
+  return (
+    <div className="border border-gray-200 rounded-xl p-3 flex flex-col bg-white shadow-sm">
+      <div className="text-xs text-gray-400 mb-1">Слот {slot.slotNumber}</div>
+      <div className="flex-1 flex items-center justify-center text-3xl py-2">🛍️</div>
+      <div className="text-sm font-semibold text-gray-800 leading-tight">{slot.product.name}</div>
+      <div className="text-blue-600 font-bold mt-1">
+        {Number(slot.product.price).toLocaleString('ru-KZ')} ₸
+      </div>
+      <button
+        onClick={onBuy}
+        disabled={loading}
+        className="mt-2 w-full bg-blue-600 text-white py-2 rounded-lg text-sm font-semibold disabled:opacity-50 active:scale-95 transition-transform"
+      >
+        {loading ? '...' : 'Купить'}
+      </button>
+    </div>
+  )
+}
+
+export default function BoxPage() {
+  const { boxId } = useParams<{ boxId: string }>()
+  const navigate = useNavigate()
+  const [buyingSlotId, setBuyingSlotId] = useState<string | null>(null)
+
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['box', boxId],
+    queryFn: () => api.getBoxSlots(boxId!),
+    enabled: !!boxId,
+  })
+
+  const createOrder = useMutation({
+    mutationFn: (slotId: string) => api.createOrder(slotId),
+    onSuccess: (order) => navigate(`/order/${order.id}`),
+    onError: (err: Error) => { alert(err.message); setBuyingSlotId(null) },
+  })
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center">
+        <div className="text-center text-gray-500">
+          <div className="text-3xl animate-spin">⏳</div>
+          <p className="mt-2">Загрузка...</p>
+        </div>
+      </div>
+    )
+  }
+
+  if (error || !data) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4">
+        <div className="text-center">
+          <div className="text-4xl mb-2">❌</div>
+          <p className="text-gray-600">Бокс не найден</p>
+          <button onClick={() => navigate('/')} className="mt-4 text-blue-600 underline">Назад</button>
+        </div>
+      </div>
+    )
+  }
+
+  const available = data.slots.filter(s => s.status === 'available' && s.product)
+
+  return (
+    <div className="min-h-screen bg-gray-50">
+      <div className="bg-white border-b border-gray-200 px-4 py-3 flex items-center gap-3 sticky top-0 z-10">
+        <button onClick={() => navigate('/')} className="text-blue-600 text-lg">←</button>
+        <div>
+          <h1 className="font-bold text-gray-800">{data.box.location || 'Вендинг-бокс'}</h1>
+          <p className="text-xs text-gray-400">{available.length} товаров доступно</p>
+        </div>
+        <div className={`ml-auto w-2 h-2 rounded-full ${data.box.status === 'online' ? 'bg-green-500' : 'bg-gray-400'}`} />
+      </div>
+
+      <div className="p-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
+        {data.slots.map(slot => (
+          <SlotCard
+            key={slot.id}
+            slot={slot}
+            onBuy={() => {
+              setBuyingSlotId(slot.id)
+              createOrder.mutate(slot.id)
+            }}
+            loading={createOrder.isPending && buyingSlotId === slot.id}
+          />
+        ))}
+      </div>
+    </div>
+  )
+}
