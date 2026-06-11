@@ -49,7 +49,7 @@ services:
       dockerfile: apps/backend/Dockerfile
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-password}@postgres:5432/${POSTGRES_DB:-hotelvend}
-    command: ["npx", "prisma", "migrate", "deploy"]
+    command: ["npx", "prisma", "db", "push"]
     depends_on:
       postgres:
         condition: service_healthy

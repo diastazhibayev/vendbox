@@ -25,7 +25,7 @@ services:
 
   # Fix migrate service: use prisma from node_modules (now a prod dep)
   migrate:
-    command: ["sh", "-c", "npx prisma migrate deploy"]
+    command: ["sh", "-c", "npx prisma db push"]
 
   # Disable Caddy locally — we access apps directly via ports above
   caddy:
