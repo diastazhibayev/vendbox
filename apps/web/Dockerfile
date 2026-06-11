@@ -3,10 +3,11 @@ RUN npm install -g pnpm@9
 WORKDIR /app
 COPY package.json pnpm-workspace.yaml ./
 COPY apps/web/package.json ./apps/web/
+RUN echo "shamefully-hoist=true" > .npmrc
 RUN pnpm install --ignore-scripts
 COPY tsconfig.base.json ./
 COPY apps/web ./apps/web
-RUN pnpm --filter web build
+RUN cd apps/web && PATH="/app/node_modules/.bin:$PATH" sh -c "tsc && vite build"
 
 FROM nginx:alpine
 COPY apps/web/nginx.conf /etc/nginx/conf.d/default.conf

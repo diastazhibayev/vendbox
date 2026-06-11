@@ -7,7 +7,6 @@ function SlotCard({ slot, onBuy, loading }: { slot: Slot; onBuy: () => void; loa
   if (!slot.product || slot.status === 'empty' || slot.status === 'locked') {
     return (
       <div className="border border-gray-200 rounded-xl p-3 flex flex-col items-center justify-center min-h-[140px] bg-gray-50">
-        <span className="text-2xl">📦</span>
         <span className="text-xs text-gray-400 mt-1">Слот {slot.slotNumber}</span>
         <span className="text-xs text-gray-400">{slot.status === 'locked' ? 'Заблокирован' : 'Пусто'}</span>
       </div>
@@ -17,8 +16,7 @@ function SlotCard({ slot, onBuy, loading }: { slot: Slot; onBuy: () => void; loa
   return (
     <div className="border border-gray-200 rounded-xl p-3 flex flex-col bg-white shadow-sm">
       <div className="text-xs text-gray-400 mb-1">Слот {slot.slotNumber}</div>
-      <div className="flex-1 flex items-center justify-center text-3xl py-2">🛍️</div>
-      <div className="text-sm font-semibold text-gray-800 leading-tight">{slot.product.name}</div>
+      <div className="text-sm font-semibold text-gray-800 leading-tight mt-1">{slot.product.name}</div>
       <div className="text-blue-600 font-bold mt-1">
         {Number(slot.product.price).toLocaleString('ru-KZ')} ₸
       </div>
@@ -54,7 +52,7 @@ export default function BoxPage() {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="text-center text-gray-500">
-          <div className="text-3xl animate-spin">⏳</div>
+          <div className="w-8 h-8 border-2 border-gray-300 border-t-gray-600 rounded-full animate-spin" />
           <p className="mt-2">Загрузка...</p>
         </div>
       </div>
@@ -65,7 +63,7 @@ export default function BoxPage() {
     return (
       <div className="min-h-screen flex items-center justify-center p-4">
         <div className="text-center">
-          <div className="text-4xl mb-2">❌</div>
+          <div className="text-4xl mb-2"></div>
           <p className="text-gray-600">Бокс не найден</p>
           <button onClick={() => navigate('/')} className="mt-4 text-blue-600 underline">Назад</button>
         </div>

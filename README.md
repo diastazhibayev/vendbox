@@ -100,3 +100,6 @@ hotel-vend/
 - ✅ Docker Compose для VPS
 - ⬜ Платежи — ожидаем ключи от CloudPayments KZ и Kaspi Pay
 - ⬜ MQTT команды — ожидаем подтверждение топиков от производителя MSWBH
+
+
+cmpzxamq50007nz7awutqp6ms

@@ -5,3 +5,6 @@ dist/
 .DS_Store
 desktop.ini
 .claude/
+*.png
+*.docx
+ARCHITECTURE_AND_ROADMAP.md

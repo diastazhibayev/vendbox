@@ -51,7 +51,6 @@ export default function ScanPage() {
     <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center p-4">
       <div className="w-full max-w-sm">
         <div className="text-center mb-8">
-          <div className="text-5xl mb-3">🏨</div>
           <h1 className="text-2xl font-bold text-gray-800">Hotel Vend</h1>
           <p className="text-gray-500 mt-1">Отсканируйте QR-код на боксе</p>
         </div>
@@ -59,9 +58,9 @@ export default function ScanPage() {
         {!scanning ? (
           <button
             onClick={() => setScanning(true)}
-            className="w-full bg-blue-600 text-white py-4 rounded-xl text-lg font-semibold shadow-md active:scale-95 transition-transform"
+            className="w-full bg-gray-600 text-white py-4 text-lg font-semibold shadow-md active:scale-95 transition-transform"
           >
-            📷 Сканировать QR-код
+            Сканировать QR-код
           </button>
         ) : (
           <div>
