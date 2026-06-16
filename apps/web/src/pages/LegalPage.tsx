@@ -58,8 +58,8 @@ const SECTIONS: Section[] = [
         <p className="mt-3">
           Если ячейка автомата не открылась в течение 60 секунд после оплаты — обратитесь на
           ресепшн отеля или напишите нам по адресу{' '}
-          <a href="mailto:support@hotelvend.kz" className="text-blue-600 underline">
-            support@hotelvend.kz
+          <a href="mailto:kvitlich@gmail.com" className="text-blue-600 underline">
+            kvitlich@gmail.com
           </a>{' '}
           с указанием номера заказа. Средства будут возвращены в полном объёме.
         </p>
@@ -93,8 +93,8 @@ const SECTIONS: Section[] = [
         <ol className="list-decimal list-inside space-y-1 text-gray-600">
           <li>
             Напишите на{' '}
-            <a href="mailto:support@hotelvend.kz" className="text-blue-600 underline">
-              support@hotelvend.kz
+            <a href="mailto:kvitlich@gmail.com" className="text-blue-600 underline">
+              kvitlich@gmail.com
             </a>{' '}
             с темой "Возврат"
           </li>
@@ -138,8 +138,8 @@ const SECTIONS: Section[] = [
         </p>
         <p className="mt-3">
           По вопросам конфиденциальности обращайтесь:{' '}
-          <a href="mailto:support@hotelvend.kz" className="text-blue-600 underline">
-            support@hotelvend.kz
+          <a href="mailto:kvitlich@gmail.com" className="text-blue-600 underline">
+            kvitlich@gmail.com
           </a>
         </p>
       </>

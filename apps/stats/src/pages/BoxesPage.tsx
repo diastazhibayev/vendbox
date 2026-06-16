@@ -1,7 +1,17 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api, type BoxSummary } from '../lib/api'
 
 export default function BoxesPage() {
+  const [copiedId, setCopiedId] = useState<string | null>(null)
+
+  function copyId(id: string) {
+    navigator.clipboard.writeText(id).then(() => {
+      setCopiedId(id)
+      setTimeout(() => setCopiedId(null), 1500)
+    })
+  }
+
   const { data, isLoading } = useQuery<BoxSummary[]>({
     queryKey: ['boxes'],
     queryFn: api.getBoxes,
@@ -15,6 +25,7 @@ export default function BoxesPage() {
         <table className="w-full text-sm">
           <thead className="bg-gray-50 border-b border-gray-200">
             <tr>
+              <th className="text-left px-4 py-3 font-medium text-gray-500">ID бокса</th>
               <th className="text-left px-4 py-3 font-medium text-gray-500">Место</th>
               <th className="text-left px-4 py-3 font-medium text-gray-500">Отель</th>
               <th className="text-left px-4 py-3 font-medium text-gray-500">MAC</th>
@@ -26,10 +37,19 @@ export default function BoxesPage() {
           </thead>
           <tbody className="divide-y divide-gray-100">
             {isLoading && (
-              <tr><td colSpan={7} className="px-4 py-8 text-center text-gray-400">Загрузка...</td></tr>
+              <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">Загрузка...</td></tr>
             )}
             {data?.map((box: BoxSummary) => (
               <tr key={box.id} className="hover:bg-gray-50">
+                <td className="px-4 py-3">
+                  <button
+                    onClick={() => copyId(box.id)}
+                    title={box.id}
+                    className="font-mono text-xs text-gray-400 hover:text-blue-600 hover:bg-blue-50 px-1.5 py-0.5 rounded transition-colors"
+                  >
+                    {copiedId === box.id ? 'Скопировано!' : `${box.id.slice(0, 8)}…`}
+                  </button>
+                </td>
                 <td className="px-4 py-3 font-medium text-gray-800">{box.location || '—'}</td>
                 <td className="px-4 py-3 text-gray-500">{box.hotel?.name}</td>
                 <td className="px-4 py-3 font-mono text-xs text-gray-400">{box.macAddress}</td>
