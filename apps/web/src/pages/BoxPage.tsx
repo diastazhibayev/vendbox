@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useParams, useNavigate } from 'react-router-dom'
+import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation } from '@tanstack/react-query'
 import { api, type Slot } from '../lib/api'
 
@@ -96,6 +96,12 @@ export default function BoxPage() {
             loading={createOrder.isPending && buyingSlotId === slot.id}
           />
         ))}
+      </div>
+
+      <div className="px-4 pb-6 text-center">
+        <Link to="/legal" className="text-xs text-gray-400 underline">
+          Правовая информация и условия оплаты
+        </Link>
       </div>
     </div>
   )
