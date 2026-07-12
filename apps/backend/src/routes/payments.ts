@@ -162,13 +162,21 @@ function verifyTipTopPaySignature(
   const secret = process.env.TIPTOPPAY_API_SECRET
   if (!secret) return null
 
-  const signature = getHeader(headers, 'x-content-hmac') ?? getHeader(headers, 'content-hmac')
-  if (!signature) return 'missing signature'
+  const contentSignature = getHeader(headers, 'content-hmac')
+  const xContentSignature = getHeader(headers, 'x-content-hmac')
+  if (!contentSignature && !xContentSignature) return 'missing signature'
 
-  const message = body.__rawBody ?? JSON.stringify(body)
-  const expected = crypto.createHmac('sha256', secret).update(message, 'utf8').digest('base64')
+  const rawMessage = body.__rawBody ?? JSON.stringify(body)
+  if (contentSignature && hmacMatches(contentSignature, rawMessage, secret)) {
+    return null
+  }
 
-  return timingSafeEqual(signature, expected) ? null : 'invalid signature'
+  const decodedMessage = body.__rawBody ? decodeFormBody(body.__rawBody) : rawMessage
+  if (xContentSignature && hmacMatches(xContentSignature, decodedMessage, secret)) {
+    return null
+  }
+
+  return 'invalid signature'
 }
 
 function getHeader(headers: Record<string, string | string[] | undefined>, name: string): string | null {
@@ -181,6 +189,26 @@ function timingSafeEqual(received: string, expected: string): boolean {
   const receivedBuffer = Buffer.from(received)
   const expectedBuffer = Buffer.from(expected)
   return receivedBuffer.length === expectedBuffer.length && crypto.timingSafeEqual(receivedBuffer, expectedBuffer)
+}
+
+function hmacMatches(signature: string, message: string, secret: string): boolean {
+  const expected = crypto.createHmac('sha256', secret).update(message, 'utf8').digest('base64')
+  return timingSafeEqual(signature, expected)
+}
+
+function decodeFormBody(rawBody: string): string {
+  return rawBody
+    .split('&')
+    .map((part) => {
+      const [rawKey, ...rawValueParts] = part.split('=')
+      const rawValue = rawValueParts.join('=')
+      return `${decodeFormPart(rawKey)}=${decodeFormPart(rawValue)}`
+    })
+    .join('&')
+}
+
+function decodeFormPart(value: string): string {
+  return decodeURIComponent(value.replace(/\+/g, ' '))
 }
 
 function amountMatches(expectedAmount: unknown, receivedAmount: string | undefined): boolean {
