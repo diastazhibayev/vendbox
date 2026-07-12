@@ -6,6 +6,7 @@ import { customerRoutes } from './routes/customer.js'
 import { restockRoutes } from './routes/restock.js'
 import { statsRoutes } from './routes/stats.js'
 import { paymentRoutes } from './routes/payments.js'
+import { startDeviceService, stopDeviceService } from './services/device.service.js'
 
 export async function buildApp() {
   const app = Fastify({
@@ -36,6 +37,11 @@ export async function buildApp() {
   await app.register(restockRoutes, { prefix: '/api/v1/restock' })
   await app.register(statsRoutes, { prefix: '/api/v1/stats' })
   await app.register(paymentRoutes, { prefix: '/api/v1/payments' })
+
+  await startDeviceService(app.log)
+  app.addHook('onClose', async () => {
+    await stopDeviceService()
+  })
 
   return app
 }

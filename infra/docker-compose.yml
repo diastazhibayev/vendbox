@@ -84,11 +84,21 @@ services:
       PORT: 3000
       NODE_ENV: production
       CORS_ORIGINS: ${CORS_ORIGINS:-*}
+      MQTT_URL: ${MQTT_URL:-mqtt://emqx:1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-hotel-vend-backend}
+      TIPTOPPAY_PUBLIC_TERMINAL_ID: ${TIPTOPPAY_PUBLIC_TERMINAL_ID:-}
+      TIPTOPPAY_API_SECRET: ${TIPTOPPAY_API_SECRET:-}
+      TIPTOPPAY_PAYMENT_SCHEMA: ${TIPTOPPAY_PAYMENT_SCHEMA:-Single}
+      TIPTOPPAY_CULTURE: ${TIPTOPPAY_CULTURE:-ru-RU}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+      emqx:
+        condition: service_started
       migrate:
         condition: service_completed_successfully
 

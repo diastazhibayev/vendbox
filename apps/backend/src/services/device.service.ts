@@ -1,10 +1,383 @@
-/**
- * Device service - MQTT communication stubs.
- * Implement after confirming topics with the vending machine manufacturer.
- */
+import mqtt, { type IClientOptions, type MqttClient } from 'mqtt'
+import { prisma } from '../lib/prisma.js'
 
-export async function sendDispenseCommand(macAddress: string, slotNumber: number): Promise<void> {
-  // MQTT stub - implement after confirming topics with manufacturer
-  const command = { paramCode: `L${slotNumber}`, paramValue: 'on', paramTime: 900 }
-  console.log(`[MQTT-STUB] Topic: device/${macAddress}/command | Payload: ${JSON.stringify(command)}`)
+type Logger = {
+  debug: (obj: unknown, msg?: string) => void
+  info: (obj: unknown, msg?: string) => void
+  warn: (obj: unknown, msg?: string) => void
+  error: (obj: unknown, msg?: string) => void
+}
+
+type DeviceCommandPayload = {
+  paramCode: string
+  paramValue: 'on' | 'off'
+  paramTime: number
+}
+
+type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
+
+type DeviceResponsePayload = Record<string, JsonValue>
+
+type PendingCommand = {
+  macAddress: string
+  paramCode: string
+  slotNumber: number
+  orderId?: string
+  timeout: NodeJS.Timeout
+  resolve: () => void
+  reject: (error: Error) => void
+}
+
+type SendCommandOptions = {
+  orderId?: string
+  waitForAck?: boolean
+  timeoutMs?: number
+  paramTime?: number
+  eventType?: string
+  metadata?: Record<string, unknown>
+}
+
+type AckWaiter = {
+  promise: Promise<void>
+  cancel: () => void
+}
+
+const COMMAND_QOS = 1
+const RESPONSE_TOPIC = '/device/user/get/+'
+const COMMAND_TIMEOUT_MS = 10_000
+const DEFAULT_PARAM_TIME_MS = 900
+const MAX_PARAM_TIME_MS = 5_000
+
+let client: MqttClient | null = null
+let logger: Logger | null = null
+const pendingCommands = new Map<string, PendingCommand[]>()
+
+export class DeviceServiceError extends Error {
+  constructor(
+    message: string,
+    public readonly code: 'MQTT_NOT_CONFIGURED' | 'MQTT_NOT_CONNECTED' | 'MQTT_TIMEOUT' | 'INVALID_SLOT',
+  ) {
+    super(message)
+  }
+}
+
+export function isDeviceServiceConfigured(): boolean {
+  return Boolean(process.env.MQTT_URL)
+}
+
+export function isDeviceServiceConnected(): boolean {
+  return Boolean(client?.connected)
+}
+
+export async function startDeviceService(appLogger: Logger): Promise<void> {
+  logger = appLogger
+
+  const url = process.env.MQTT_URL
+  if (!url) {
+    logger.info({ service: 'mqtt' }, 'MQTT disabled: MQTT_URL is not configured')
+    return
+  }
+
+  if (client) return
+
+  const options: IClientOptions = {
+    clientId: process.env.MQTT_CLIENT_ID ?? `hotel-vend-backend-${process.pid}`,
+    clean: true,
+    reconnectPeriod: Number(process.env.MQTT_RECONNECT_MS ?? 5_000),
+    connectTimeout: Number(process.env.MQTT_CONNECT_TIMEOUT_MS ?? 10_000),
+  }
+
+  if (process.env.MQTT_USERNAME) options.username = process.env.MQTT_USERNAME
+  if (process.env.MQTT_PASSWORD) options.password = process.env.MQTT_PASSWORD
+
+  client = mqtt.connect(url, options)
+
+  client.on('connect', () => {
+    logger?.info({ service: 'mqtt', url }, 'MQTT connected')
+    client?.subscribe(RESPONSE_TOPIC, { qos: COMMAND_QOS }, (error) => {
+      if (error) {
+        logger?.error({ error, topic: RESPONSE_TOPIC }, 'MQTT response subscription failed')
+        return
+      }
+      logger?.info({ topic: RESPONSE_TOPIC }, 'MQTT subscribed to device responses')
+    })
+  })
+
+  client.on('reconnect', () => {
+    logger?.warn({ service: 'mqtt' }, 'MQTT reconnecting')
+  })
+
+  client.on('close', () => {
+    logger?.warn({ service: 'mqtt' }, 'MQTT connection closed')
+  })
+
+  client.on('error', (error) => {
+    logger?.error({ error }, 'MQTT client error')
+  })
+
+  client.on('message', (topic, payload) => {
+    void handleDeviceMessage(topic, payload)
+  })
+}
+
+export async function stopDeviceService(): Promise<void> {
+  for (const commands of pendingCommands.values()) {
+    for (const command of commands) {
+      clearTimeout(command.timeout)
+      command.reject(new DeviceServiceError('MQTT service stopped before device acknowledgement', 'MQTT_TIMEOUT'))
+    }
+  }
+  pendingCommands.clear()
+
+  const activeClient = client
+  client = null
+
+  if (!activeClient) return
+
+  await new Promise<void>((resolve) => {
+    activeClient.end(false, {}, () => resolve())
+  })
+}
+
+export async function sendDispenseCommand(
+  macAddress: string,
+  slotNumber: number,
+  options: SendCommandOptions = {},
+): Promise<void> {
+  assertValidSlot(slotNumber)
+
+  if (!process.env.MQTT_URL) {
+    throw new DeviceServiceError('MQTT_URL is not configured', 'MQTT_NOT_CONFIGURED')
+  }
+
+  if (!client?.connected) {
+    throw new DeviceServiceError('MQTT client is not connected', 'MQTT_NOT_CONNECTED')
+  }
+
+  const paramTime = options.paramTime ?? DEFAULT_PARAM_TIME_MS
+  if (paramTime < 1 || paramTime > MAX_PARAM_TIME_MS) {
+    throw new DeviceServiceError(`paramTime must be between 1 and ${MAX_PARAM_TIME_MS} ms`, 'INVALID_SLOT')
+  }
+
+  const paramCode = `L${slotNumber}`
+  const command: DeviceCommandPayload = {
+    paramCode,
+    paramValue: 'on',
+    paramTime,
+  }
+
+  const topic = `/device/user/update/${macAddress}`
+  const box = await prisma.box.findUnique({ where: { macAddress } })
+
+  if (box) {
+    await prisma.deviceEvent.create({
+      data: {
+        boxId: box.id,
+        eventType: options.eventType ?? 'mqtt_command',
+        payload: {
+          topic,
+          command,
+          orderId: options.orderId,
+          ...options.metadata,
+        },
+      },
+    })
+  }
+
+  const ackWaiter = options.waitForAck ? createDeviceAckWaiter(macAddress, slotNumber, options) : null
+
+  try {
+    await publish(topic, command)
+  } catch (error) {
+    ackWaiter?.cancel()
+    throw error
+  }
+
+  await ackWaiter?.promise
+}
+
+async function publish(topic: string, payload: DeviceCommandPayload): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    client?.publish(topic, JSON.stringify(payload), { qos: COMMAND_QOS }, (error) => {
+      if (error) reject(error)
+      else resolve()
+    })
+  })
+}
+
+function createDeviceAckWaiter(
+  macAddress: string,
+  slotNumber: number,
+  options: SendCommandOptions,
+): AckWaiter {
+  const paramCode = `L${slotNumber}`
+  const key = pendingKey(macAddress, paramCode)
+  const timeoutMs = options.timeoutMs ?? COMMAND_TIMEOUT_MS
+  let pending: PendingCommand
+
+  const promise = new Promise<void>((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      removePendingCommand(key, pending)
+      reject(new DeviceServiceError('Timed out waiting for device acknowledgement', 'MQTT_TIMEOUT'))
+    }, timeoutMs)
+
+    pending = {
+      macAddress,
+      paramCode,
+      slotNumber,
+      orderId: options.orderId,
+      timeout,
+      resolve,
+      reject,
+    }
+
+    const commands = pendingCommands.get(key) ?? []
+    commands.push(pending)
+    pendingCommands.set(key, commands)
+  })
+
+  return {
+    promise,
+    cancel: () => {
+      clearTimeout(pending.timeout)
+      removePendingCommand(key, pending)
+    },
+  }
+}
+
+async function handleDeviceMessage(topic: string, rawPayload: Buffer): Promise<void> {
+  const macAddress = extractMacAddress(topic)
+  if (!macAddress) {
+    logger?.warn({ topic }, 'Ignoring MQTT message from unknown topic')
+    return
+  }
+
+  const payload = parsePayload(rawPayload)
+  if (!payload) {
+    logger?.warn({ topic, payload: rawPayload.toString('utf8') }, 'Ignoring invalid MQTT JSON payload')
+    return
+  }
+
+  const box = await prisma.box.findUnique({ where: { macAddress } })
+  if (!box) {
+    logger?.warn({ topic, macAddress, payload }, 'MQTT response received for unknown box')
+    return
+  }
+
+  await prisma.$transaction([
+    prisma.box.update({
+      where: { id: box.id },
+      data: {
+        status: payload.paramValue === 'error' ? 'error' : 'online',
+        lastSeenAt: new Date(),
+      },
+    }),
+    prisma.deviceEvent.create({
+      data: {
+        boxId: box.id,
+        eventType: payload.paramValue === 'success' ? 'dispense_result' : 'device_status',
+        payload: {
+          topic,
+          response: payload,
+        },
+      },
+    }),
+  ])
+
+  if (typeof payload.paramCode === 'string' && payload.paramValue === 'success') {
+    await resolveSuccessfulDispense(box.id, macAddress, payload.paramCode)
+  }
+}
+
+async function resolveSuccessfulDispense(boxId: string, macAddress: string, paramCode: string): Promise<void> {
+  const resolvedPending = await resolvePendingCommand(macAddress, paramCode)
+  if (resolvedPending) return
+
+  const slotNumber = slotNumberFromParamCode(paramCode)
+  if (!slotNumber) return
+
+  const order = await prisma.order.findFirst({
+    where: {
+      boxId,
+      status: 'dispensing',
+      slot: { slotNumber },
+    },
+    orderBy: { paidAt: 'desc' },
+  })
+
+  if (!order) return
+
+  await prisma.order.update({
+    where: { id: order.id },
+    data: {
+      status: 'dispensed',
+      dispensedAt: new Date(),
+    },
+  })
+}
+
+async function resolvePendingCommand(macAddress: string, paramCode: string): Promise<boolean> {
+  const key = pendingKey(macAddress, paramCode)
+  const command = pendingCommands.get(key)?.shift()
+  if (!command) return false
+
+  if (pendingCommands.get(key)?.length === 0) {
+    pendingCommands.delete(key)
+  }
+
+  clearTimeout(command.timeout)
+
+  if (command.orderId) {
+    await prisma.order.updateMany({
+      where: {
+        id: command.orderId,
+        status: { in: ['paid', 'dispensing'] },
+      },
+      data: {
+        status: 'dispensed',
+        dispensedAt: new Date(),
+      },
+    })
+  }
+
+  command.resolve()
+  return true
+}
+
+function removePendingCommand(key: string, command: PendingCommand): void {
+  const commands = pendingCommands.get(key)
+  if (!commands) return
+
+  const nextCommands = commands.filter((item) => item !== command)
+  if (nextCommands.length === 0) pendingCommands.delete(key)
+  else pendingCommands.set(key, nextCommands)
+}
+
+function assertValidSlot(slotNumber: number): void {
+  if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 7) {
+    throw new DeviceServiceError('Slot number must be between 1 and 7', 'INVALID_SLOT')
+  }
+}
+
+function extractMacAddress(topic: string): string | null {
+  const match = topic.match(/^\/device\/user\/get\/([^/]+)$/)
+  return match?.[1] ?? null
+}
+
+function parsePayload(rawPayload: Buffer): DeviceResponsePayload | null {
+  try {
+    const parsed: unknown = JSON.parse(rawPayload.toString('utf8'))
+    return parsed && typeof parsed === 'object' ? (parsed as DeviceResponsePayload) : null
+  } catch {
+    return null
+  }
+}
+
+function pendingKey(macAddress: string, paramCode: string): string {
+  return `${macAddress}:${paramCode}`
+}
+
+function slotNumberFromParamCode(paramCode: string): number | null {
+  const match = paramCode.match(/^L([1-7])$/)
+  return match ? Number(match[1]) : null
 }

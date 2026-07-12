@@ -1,7 +1,17 @@
 import { useState } from 'react'
 import { useParams, useNavigate, Link } from 'react-router-dom'
 import { useQuery, useMutation } from '@tanstack/react-query'
-import { api, type Slot } from '../lib/api'
+import { api, type Slot, type TipTopPayPayment } from '../lib/api'
+
+declare global {
+  interface Window {
+    tiptop?: {
+      Widget: new () => {
+        start: (params: Record<string, unknown>) => Promise<unknown>
+      }
+    }
+  }
+}
 
 function SlotCard({ slot, onBuy, loading }: { slot: Slot; onBuy: () => void; loading: boolean }) {
   if (!slot.product || slot.status === 'empty' || slot.status === 'locked') {
@@ -44,7 +54,21 @@ export default function BoxPage() {
 
   const createOrder = useMutation({
     mutationFn: (slotId: string) => api.createOrder(slotId),
-    onSuccess: (order) => navigate(`/order/${order.id}`),
+    onSuccess: async (order) => {
+      if (!order.payment) {
+        alert('Оплата временно недоступна')
+        navigate(`/order/${order.id}`)
+        return
+      }
+
+      try {
+        await startTipTopPayWidget(order.payment)
+      } catch (error) {
+        alert(error instanceof Error ? error.message : 'Не удалось открыть оплату')
+      } finally {
+        navigate(`/order/${order.id}`)
+      }
+    },
     onError: (err: Error) => { alert(err.message); setBuyingSlotId(null) },
   })
 
@@ -105,4 +129,23 @@ export default function BoxPage() {
       </div>
     </div>
   )
+}
+
+async function startTipTopPayWidget(payment: TipTopPayPayment): Promise<void> {
+  if (!window.tiptop?.Widget) {
+    throw new Error('Платежный виджет не загружен')
+  }
+
+  const widget = new window.tiptop.Widget()
+
+  await widget.start({
+    publicTerminalId: payment.publicTerminalId,
+    description: payment.description,
+    paymentSchema: payment.paymentSchema,
+    currency: payment.currency,
+    culture: payment.culture,
+    amount: payment.amount,
+    externalId: payment.externalId,
+    retryPayment: payment.retryPayment,
+  })
 }

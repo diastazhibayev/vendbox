@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import { prisma } from '../lib/prisma.js'
 import { authenticate } from '../middleware/auth.js'
+import { DeviceServiceError, sendDispenseCommand } from '../services/device.service.js'
 
 const updateSlotSchema = z.object({
   productId: z.string().min(1),
@@ -196,7 +197,7 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
     const user = request.user
 
     const slotNumber = parseInt(slot, 10)
-    if (isNaN(slotNumber) || slotNumber < 1) {
+    if (isNaN(slotNumber) || slotNumber < 1 || slotNumber > 7) {
       return reply.code(400).send({ error: 'Invalid slot number' })
     }
 
@@ -208,24 +209,25 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
     const allowed = await checkHotelScope(reply, user, box.hotelId)
     if (!allowed) return
 
-    await prisma.deviceEvent.create({
-      data: {
-        boxId: box.id,
+    try {
+      await sendDispenseCommand(box.macAddress, slotNumber, {
         eventType: 'force_unlock',
-        payload: {
+        metadata: {
           slotNumber,
           triggeredBy: user.email,
         },
-      },
-    })
-
-    console.log(
-      `[MQTT-STUB] Force unlock requested for box ${box.macAddress}, slot ${slotNumber} by ${user.email}`,
-    )
+      })
+    } catch (error) {
+      if (error instanceof DeviceServiceError) {
+        const statusCode = error.code === 'INVALID_SLOT' ? 400 : 503
+        return reply.code(statusCode).send({ error: error.message, code: error.code })
+      }
+      throw error
+    }
 
     return reply.send({
       success: true,
-      message: 'MQTT command pending: manufacturer confirmation required',
+      message: 'Unlock command sent',
     })
   })
 

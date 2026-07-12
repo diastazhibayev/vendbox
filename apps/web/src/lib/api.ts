@@ -18,6 +18,19 @@ export type Order = {
   amount: number
   currency: string
   product: { name: string; price: number }
+  payment: TipTopPayPayment | null
+}
+
+export type TipTopPayPayment = {
+  provider: 'tiptoppay'
+  publicTerminalId: string
+  paymentSchema: string
+  culture: string
+  amount: number
+  currency: string
+  externalId: string
+  description: string
+  retryPayment: boolean
 }
 
 export type OrderStatus = {

@@ -31,8 +31,3 @@ services:
   caddy:
     profiles:
       - production
-
-  # Disable EMQX locally — MQTT not implemented yet
-  emqx:
-    profiles:
-      - production

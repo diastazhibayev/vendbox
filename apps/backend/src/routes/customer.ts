@@ -98,6 +98,7 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
         name: slot.product.name,
         price: slot.product.price,
       },
+      payment: buildTipTopPayPayment(order.id, slot.product.name, slot.product.price, slot.product.currency),
     })
   })
 
@@ -129,4 +130,21 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
       dispensedAt: order.dispensedAt,
     })
   })
+}
+
+function buildTipTopPayPayment(orderId: string, productName: string, amount: unknown, currency: string) {
+  const publicTerminalId = process.env.TIPTOPPAY_PUBLIC_TERMINAL_ID
+  if (!publicTerminalId) return null
+
+  return {
+    provider: 'tiptoppay',
+    publicTerminalId,
+    paymentSchema: process.env.TIPTOPPAY_PAYMENT_SCHEMA ?? 'Single',
+    culture: process.env.TIPTOPPAY_CULTURE ?? 'ru-RU',
+    amount: Number(amount),
+    currency,
+    externalId: orderId,
+    description: productName,
+    retryPayment: false,
+  }
 }

@@ -1,17 +1,193 @@
+import crypto from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
+import { prisma } from '../lib/prisma.js'
+import { DeviceServiceError, sendDispenseCommand } from '../services/device.service.js'
 
-const NOT_CONFIGURED = {
-  error: 'Payment provider not configured yet. Contact CloudPayments KZ and Kaspi Pay to obtain API keys.',
-}
+type TipTopPayBody = Record<string, string>
+
+const TIPTOPPAY_SUCCESS = { code: 0 }
 
 export async function paymentRoutes(app: FastifyInstance): Promise<void> {
-  // CloudPayments webhook stub
-  app.post('/cloudpayments/webhook', async (_request, reply) => {
-    return reply.code(501).send(NOT_CONFIGURED)
+  app.addContentTypeParser(
+    'application/x-www-form-urlencoded',
+    { parseAs: 'string' },
+    (_request, body, done) => {
+      const rawBody = typeof body === 'string' ? body : body.toString()
+      const params = new URLSearchParams(rawBody)
+      const parsed: TipTopPayBody & { __rawBody?: string } = { __rawBody: rawBody }
+
+      for (const [key, value] of params.entries()) {
+        parsed[key] = value
+      }
+
+      done(null, parsed)
+    },
+  )
+
+  app.get('/tiptoppay/config', async (_request, reply) => {
+    const publicTerminalId = process.env.TIPTOPPAY_PUBLIC_TERMINAL_ID
+
+    if (!publicTerminalId) {
+      return reply.code(503).send({ error: 'TipTopPay public terminal ID is not configured' })
+    }
+
+    return reply.send({
+      publicTerminalId,
+      paymentSchema: process.env.TIPTOPPAY_PAYMENT_SCHEMA ?? 'Single',
+      culture: process.env.TIPTOPPAY_CULTURE ?? 'ru-RU',
+      enabled: true,
+    })
   })
 
-  // Kaspi Pay webhook stub
-  app.post('/kaspi/webhook', async (_request, reply) => {
-    return reply.code(501).send(NOT_CONFIGURED)
+  app.post('/tiptoppay/check', async (request, reply) => {
+    const body = getTipTopPayBody(request.body)
+    const signatureError = verifyTipTopPaySignature(request.headers, body)
+    if (signatureError) {
+      request.log.warn({ signatureError }, 'TipTopPay check signature rejected')
+      return reply.send({ code: 13 })
+    }
+
+    const orderId = body.InvoiceId
+    if (!orderId) return reply.send({ code: 10 })
+
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { slot: true },
+    })
+
+    if (!order) return reply.send({ code: 10 })
+    if (!['pending', 'paid', 'dispensing', 'dispensed'].includes(order.status)) return reply.send({ code: 13 })
+    if (!amountMatches(order.amount, body.Amount)) return reply.send({ code: 12 })
+    if (body.Currency && body.Currency !== order.currency) return reply.send({ code: 12 })
+    if (order.status === 'pending' && order.slot.status !== 'available') return reply.send({ code: 13 })
+
+    return reply.send(TIPTOPPAY_SUCCESS)
   })
+
+  app.post('/tiptoppay/pay', async (request, reply) => {
+    const body = getTipTopPayBody(request.body)
+    const signatureError = verifyTipTopPaySignature(request.headers, body)
+    if (signatureError) {
+      request.log.warn({ signatureError }, 'TipTopPay pay signature rejected')
+      return reply.send({ code: 13 })
+    }
+
+    const orderId = body.InvoiceId
+    if (!orderId) return reply.send({ code: 10 })
+
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { box: true, slot: true },
+    })
+
+    if (!order) return reply.send({ code: 10 })
+    if (!amountMatches(order.amount, body.Amount)) return reply.send({ code: 12 })
+    if (body.Currency && body.Currency !== order.currency) return reply.send({ code: 12 })
+
+    if (['dispensing', 'dispensed'].includes(order.status)) {
+      return reply.send(TIPTOPPAY_SUCCESS)
+    }
+
+    const paymentId = body.TransactionId
+    const paidOrder = await prisma.order.update({
+      where: { id: order.id },
+      data: {
+        status: 'dispensing',
+        paymentMethod: 'tiptoppay',
+        paymentId,
+        paidAt: new Date(),
+      },
+      include: { box: true, slot: true },
+    })
+
+    try {
+      await sendDispenseCommand(paidOrder.box.macAddress, paidOrder.slot.slotNumber, {
+        orderId: paidOrder.id,
+        eventType: 'paid_dispense_command',
+        metadata: {
+          paymentProvider: 'tiptoppay',
+          paymentId,
+        },
+      })
+    } catch (error) {
+      request.log.error({ error, orderId: paidOrder.id }, 'Failed to send dispense command after TipTopPay payment')
+
+      if (error instanceof DeviceServiceError) {
+        await prisma.order.update({
+          where: { id: paidOrder.id },
+          data: { status: 'failed' },
+        })
+      } else {
+        throw error
+      }
+    }
+
+    return reply.send(TIPTOPPAY_SUCCESS)
+  })
+
+  app.post('/tiptoppay/fail', async (request, reply) => {
+    const body = getTipTopPayBody(request.body)
+    const signatureError = verifyTipTopPaySignature(request.headers, body)
+    if (signatureError) {
+      request.log.warn({ signatureError }, 'TipTopPay fail signature rejected')
+      return reply.send({ code: 13 })
+    }
+
+    if (body.InvoiceId) {
+      await prisma.order.updateMany({
+        where: {
+          id: body.InvoiceId,
+          status: { in: ['pending', 'paid', 'dispensing'] },
+        },
+        data: {
+          status: 'failed',
+          paymentMethod: 'tiptoppay',
+          paymentId: body.TransactionId,
+        },
+      })
+    }
+
+    return reply.send(TIPTOPPAY_SUCCESS)
+  })
+}
+
+function getTipTopPayBody(body: unknown): TipTopPayBody & { __rawBody?: string } {
+  return body && typeof body === 'object' ? (body as TipTopPayBody & { __rawBody?: string }) : {}
+}
+
+function verifyTipTopPaySignature(
+  headers: Record<string, string | string[] | undefined>,
+  body: TipTopPayBody & { __rawBody?: string },
+): string | null {
+  const secret = process.env.TIPTOPPAY_API_SECRET
+  if (!secret) return null
+
+  const signature = getHeader(headers, 'x-content-hmac') ?? getHeader(headers, 'content-hmac')
+  if (!signature) return 'missing signature'
+
+  const message = body.__rawBody ?? JSON.stringify(body)
+  const expected = crypto.createHmac('sha256', secret).update(message, 'utf8').digest('base64')
+
+  return timingSafeEqual(signature, expected) ? null : 'invalid signature'
+}
+
+function getHeader(headers: Record<string, string | string[] | undefined>, name: string): string | null {
+  const value = headers[name] ?? headers[name.toLowerCase()]
+  if (Array.isArray(value)) return value[0] ?? null
+  return value ?? null
+}
+
+function timingSafeEqual(received: string, expected: string): boolean {
+  const receivedBuffer = Buffer.from(received)
+  const expectedBuffer = Buffer.from(expected)
+  return receivedBuffer.length === expectedBuffer.length && crypto.timingSafeEqual(receivedBuffer, expectedBuffer)
+}
+
+function amountMatches(expectedAmount: unknown, receivedAmount: string | undefined): boolean {
+  if (!receivedAmount) return false
+
+  const expected = Number(expectedAmount)
+  const received = Number(receivedAmount)
+
+  return Number.isFinite(expected) && Number.isFinite(received) && Math.abs(expected - received) < 0.01
 }
