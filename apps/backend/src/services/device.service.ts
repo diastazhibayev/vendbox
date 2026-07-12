@@ -47,6 +47,7 @@ const RESPONSE_TOPIC = '/device/user/get/+'
 const COMMAND_TIMEOUT_MS = 10_000
 const DEFAULT_PARAM_TIME_MS = 900
 const MAX_PARAM_TIME_MS = 5_000
+const AUTO_REGISTER_BOXES = process.env.AUTO_REGISTER_BOXES !== 'false'
 
 let client: MqttClient | null = null
 let logger: Logger | null = null
@@ -167,7 +168,7 @@ export async function sendDispenseCommand(
   }
 
   const topic = `/device/user/update/${macAddress}`
-  const box = await prisma.box.findUnique({ where: { macAddress } })
+  const box = await findBoxByMacAddress(macAddress)
 
   if (box) {
     await prisma.deviceEvent.create({
@@ -258,9 +259,9 @@ async function handleDeviceMessage(topic: string, rawPayload: Buffer): Promise<v
     return
   }
 
-  const box = await prisma.box.findUnique({ where: { macAddress } })
+  const box = await findOrRegisterBox(macAddress)
   if (!box) {
-    logger?.warn({ topic, macAddress, payload }, 'MQTT response received for unknown box')
+    logger?.warn({ topic, macAddress, payload }, 'MQTT response received for unknown box and auto-registration is unavailable')
     return
   }
 
@@ -362,6 +363,77 @@ function assertValidSlot(slotNumber: number): void {
 function extractMacAddress(topic: string): string | null {
   const match = topic.match(/^\/device\/user\/get\/([^/]+)$/)
   return match?.[1] ?? null
+}
+
+async function findBoxByMacAddress(macAddress: string) {
+  for (const candidate of macAddressCandidates(macAddress)) {
+    const box = await prisma.box.findUnique({ where: { macAddress: candidate } })
+    if (box) return box
+  }
+
+  return null
+}
+
+async function findOrRegisterBox(macAddress: string) {
+  const box = await findBoxByMacAddress(macAddress)
+  if (box) return box
+
+  if (!AUTO_REGISTER_BOXES) return null
+
+  const hotel = await findAutoRegisterHotel()
+  if (!hotel) return null
+
+  const canonicalMacAddress = canonicalMacAddressForStorage(macAddress)
+
+  const created = await prisma.box.create({
+    data: {
+      macAddress: canonicalMacAddress,
+      hotelId: hotel.id,
+      location: `Auto-registered ${canonicalMacAddress}`,
+      status: 'online',
+      lastSeenAt: new Date(),
+      slots: {
+        create: Array.from({ length: 7 }, (_, index) => ({
+          slotNumber: index + 1,
+          status: 'empty',
+        })),
+      },
+    },
+  })
+
+  logger?.info(
+    { boxId: created.id, macAddress: created.macAddress, hotelId: hotel.id },
+    'Auto-registered MQTT box',
+  )
+
+  return created
+}
+
+async function findAutoRegisterHotel() {
+  const configuredHotelId = process.env.AUTO_REGISTER_HOTEL_ID
+  if (configuredHotelId) {
+    const hotel = await prisma.hotel.findUnique({ where: { id: configuredHotelId } })
+    if (hotel) return hotel
+
+    logger?.warn({ hotelId: configuredHotelId }, 'AUTO_REGISTER_HOTEL_ID does not match any hotel')
+  }
+
+  return prisma.hotel.findFirst({ orderBy: { createdAt: 'asc' } })
+}
+
+function macAddressCandidates(macAddress: string): string[] {
+  const compact = macAddress.replace(/[^a-fA-F0-9]/g, '').toUpperCase()
+  const colon = compact.length === 12 ? compact.match(/.{1,2}/g)?.join(':') : null
+  const original = macAddress.toUpperCase()
+
+  return Array.from(new Set([macAddress, original, compact, colon].filter((value): value is string => Boolean(value))))
+}
+
+function canonicalMacAddressForStorage(macAddress: string): string {
+  const compact = macAddress.replace(/[^a-fA-F0-9]/g, '').toUpperCase()
+  if (compact.length !== 12) return macAddress.toUpperCase()
+
+  return compact.match(/.{1,2}/g)?.join(':') ?? macAddress.toUpperCase()
 }
 
 function parsePayload(rawPayload: Buffer): DeviceResponsePayload | null {
