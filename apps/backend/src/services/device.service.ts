@@ -19,7 +19,7 @@ type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string
 type DeviceResponsePayload = Record<string, JsonValue>
 
 type PendingCommand = {
-  macAddress: string
+  deviceIdentifier: string
   paramCode: string
   slotNumber: number
   orderId?: string
@@ -43,7 +43,8 @@ type AckWaiter = {
 }
 
 const COMMAND_QOS = 1
-const RESPONSE_TOPIC = '/device/user/get/+'
+const MQTT_TOPIC_PREFIX = process.env.MQTT_TOPIC_PREFIX ?? '/mqtt_km/user'
+const RESPONSE_TOPIC = `${MQTT_TOPIC_PREFIX}/get/+`
 const COMMAND_TIMEOUT_MS = 10_000
 const DEFAULT_PARAM_TIME_MS = 900
 const MAX_PARAM_TIME_MS = 5_000
@@ -141,7 +142,7 @@ export async function stopDeviceService(): Promise<void> {
 }
 
 export async function sendDispenseCommand(
-  macAddress: string,
+  deviceIdentifier: string,
   slotNumber: number,
   options: SendCommandOptions = {},
 ): Promise<void> {
@@ -167,8 +168,8 @@ export async function sendDispenseCommand(
     paramTime,
   }
 
-  const topic = `/device/user/update/${macAddress}`
-  const box = await findBoxByMacAddress(macAddress)
+  const topic = `${MQTT_TOPIC_PREFIX}/update/${deviceIdentifier}`
+  const box = await findBoxByDeviceIdentifier(deviceIdentifier)
 
   if (box) {
     await prisma.deviceEvent.create({
@@ -185,7 +186,7 @@ export async function sendDispenseCommand(
     })
   }
 
-  const ackWaiter = options.waitForAck ? createDeviceAckWaiter(macAddress, slotNumber, options) : null
+  const ackWaiter = options.waitForAck ? createDeviceAckWaiter(deviceIdentifier, slotNumber, options) : null
 
   try {
     await publish(topic, command)
@@ -207,12 +208,12 @@ async function publish(topic: string, payload: DeviceCommandPayload): Promise<vo
 }
 
 function createDeviceAckWaiter(
-  macAddress: string,
+  deviceIdentifier: string,
   slotNumber: number,
   options: SendCommandOptions,
 ): AckWaiter {
   const paramCode = `L${slotNumber}`
-  const key = pendingKey(macAddress, paramCode)
+  const key = pendingKey(deviceIdentifier, paramCode)
   const timeoutMs = options.timeoutMs ?? COMMAND_TIMEOUT_MS
   let pending: PendingCommand
 
@@ -223,7 +224,7 @@ function createDeviceAckWaiter(
     }, timeoutMs)
 
     pending = {
-      macAddress,
+      deviceIdentifier,
       paramCode,
       slotNumber,
       orderId: options.orderId,
@@ -247,8 +248,8 @@ function createDeviceAckWaiter(
 }
 
 async function handleDeviceMessage(topic: string, rawPayload: Buffer): Promise<void> {
-  const macAddress = extractMacAddress(topic)
-  if (!macAddress) {
+  const deviceIdentifier = extractDeviceIdentifier(topic)
+  if (!deviceIdentifier) {
     logger?.warn({ topic }, 'Ignoring MQTT message from unknown topic')
     return
   }
@@ -259,9 +260,9 @@ async function handleDeviceMessage(topic: string, rawPayload: Buffer): Promise<v
     return
   }
 
-  const box = await findOrRegisterBox(macAddress)
+  const box = await findOrRegisterBox(deviceIdentifier)
   if (!box) {
-    logger?.warn({ topic, macAddress, payload }, 'MQTT response received for unknown box and auto-registration is unavailable')
+    logger?.warn({ topic, deviceIdentifier, payload }, 'MQTT response received for unknown box and auto-registration is unavailable')
     return
   }
 
@@ -286,12 +287,12 @@ async function handleDeviceMessage(topic: string, rawPayload: Buffer): Promise<v
   ])
 
   if (typeof payload.paramCode === 'string' && payload.paramValue === 'success') {
-    await resolveSuccessfulDispense(box.id, macAddress, payload.paramCode)
+    await resolveSuccessfulDispense(box.id, deviceIdentifier, payload.paramCode)
   }
 }
 
-async function resolveSuccessfulDispense(boxId: string, macAddress: string, paramCode: string): Promise<void> {
-  const resolvedPending = await resolvePendingCommand(macAddress, paramCode)
+async function resolveSuccessfulDispense(boxId: string, deviceIdentifier: string, paramCode: string): Promise<void> {
+  const resolvedPending = await resolvePendingCommand(deviceIdentifier, paramCode)
   if (resolvedPending) return
 
   const slotNumber = slotNumberFromParamCode(paramCode)
@@ -317,8 +318,8 @@ async function resolveSuccessfulDispense(boxId: string, macAddress: string, para
   })
 }
 
-async function resolvePendingCommand(macAddress: string, paramCode: string): Promise<boolean> {
-  const key = pendingKey(macAddress, paramCode)
+async function resolvePendingCommand(deviceIdentifier: string, paramCode: string): Promise<boolean> {
+  const key = pendingKey(deviceIdentifier, paramCode)
   const command = pendingCommands.get(key)?.shift()
   if (!command) return false
 
@@ -360,13 +361,21 @@ function assertValidSlot(slotNumber: number): void {
   }
 }
 
-function extractMacAddress(topic: string): string | null {
-  const match = topic.match(/^\/device\/user\/get\/([^/]+)$/)
+function extractDeviceIdentifier(topic: string): string | null {
+  const escapedPrefix = MQTT_TOPIC_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = topic.match(new RegExp(`^${escapedPrefix}/get/([^/]+)$`))
   return match?.[1] ?? null
 }
 
-async function findBoxByMacAddress(macAddress: string) {
-  for (const candidate of macAddressCandidates(macAddress)) {
+async function findBoxByDeviceIdentifier(deviceIdentifier: string) {
+  const mqttBox = await prisma.box.findFirst({
+    where: {
+      mqttDeviceId: { in: deviceIdentifierCandidates(deviceIdentifier) },
+    },
+  })
+  if (mqttBox) return mqttBox
+
+  for (const candidate of macAddressCandidates(deviceIdentifier)) {
     const box = await prisma.box.findUnique({ where: { macAddress: candidate } })
     if (box) return box
   }
@@ -374,8 +383,8 @@ async function findBoxByMacAddress(macAddress: string) {
   return null
 }
 
-async function findOrRegisterBox(macAddress: string) {
-  const box = await findBoxByMacAddress(macAddress)
+async function findOrRegisterBox(deviceIdentifier: string) {
+  const box = await findBoxByDeviceIdentifier(deviceIdentifier)
   if (box) return box
 
   if (!AUTO_REGISTER_BOXES) return null
@@ -383,11 +392,12 @@ async function findOrRegisterBox(macAddress: string) {
   const hotel = await findAutoRegisterHotel()
   if (!hotel) return null
 
-  const canonicalMacAddress = canonicalMacAddressForStorage(macAddress)
+  const canonicalMacAddress = canonicalMacAddressForStorage(deviceIdentifier)
 
   const created = await prisma.box.create({
     data: {
       macAddress: canonicalMacAddress,
+      mqttDeviceId: deviceIdentifier,
       hotelId: hotel.id,
       location: `Auto-registered ${canonicalMacAddress}`,
       status: 'online',
@@ -429,6 +439,10 @@ function macAddressCandidates(macAddress: string): string[] {
   return Array.from(new Set([macAddress, original, compact, colon].filter((value): value is string => Boolean(value))))
 }
 
+function deviceIdentifierCandidates(deviceIdentifier: string): string[] {
+  return Array.from(new Set([deviceIdentifier, deviceIdentifier.toUpperCase()]))
+}
+
 function canonicalMacAddressForStorage(macAddress: string): string {
   const compact = macAddress.replace(/[^a-fA-F0-9]/g, '').toUpperCase()
   if (compact.length !== 12) return macAddress.toUpperCase()
@@ -445,8 +459,8 @@ function parsePayload(rawPayload: Buffer): DeviceResponsePayload | null {
   }
 }
 
-function pendingKey(macAddress: string, paramCode: string): string {
-  return `${macAddress}:${paramCode}`
+function pendingKey(deviceIdentifier: string, paramCode: string): string {
+  return `${deviceIdentifier}:${paramCode}`
 }
 
 function slotNumberFromParamCode(paramCode: string): number | null {

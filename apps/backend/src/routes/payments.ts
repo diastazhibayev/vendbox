@@ -101,7 +101,7 @@ export async function paymentRoutes(app: FastifyInstance): Promise<void> {
     })
 
     try {
-      await sendDispenseCommand(paidOrder.box.macAddress, paidOrder.slot.slotNumber, {
+      await sendDispenseCommand(paidOrder.box.mqttDeviceId ?? paidOrder.box.macAddress, paidOrder.slot.slotNumber, {
         orderId: paidOrder.id,
         eventType: 'paid_dispense_command',
         metadata: {

@@ -55,6 +55,7 @@ export type BoxSummary = {
   status: string
   lastSeenAt?: string | null
   macAddress: string
+  mqttDeviceId?: string | null
   slotCount: number
   orderCount: number
   firmwareVersion?: string | null
@@ -66,6 +67,7 @@ export type BoxDetail = {
   hotel: { name: string }
   status: string
   macAddress: string
+  mqttDeviceId?: string | null
   firmwareVersion?: string
   slotCount: number
   lastSeenAt?: string
