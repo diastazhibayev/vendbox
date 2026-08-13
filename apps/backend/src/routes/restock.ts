@@ -45,8 +45,6 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
     return reply.send(
       boxes.map((box) => ({
         id: box.id,
-        macAddress: box.macAddress,
-        mqttDeviceId: box.mqttDeviceId,
         model: box.model,
         location: box.location,
         status: box.status,
@@ -84,8 +82,6 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
 
     return reply.send({
       id: box.id,
-      macAddress: box.macAddress,
-      mqttDeviceId: box.mqttDeviceId,
       model: box.model,
       location: box.location,
       status: box.status,
@@ -212,7 +208,7 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
     if (!allowed) return
 
     try {
-      await sendDispenseCommand(box.mqttDeviceId ?? box.macAddress, slotNumber, {
+      await sendDispenseCommand(box.id, slotNumber, {
         eventType: 'force_unlock',
         metadata: {
           slotNumber,

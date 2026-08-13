@@ -21,8 +21,6 @@ model Hotel {
 
 model Box {
   id              String    @id @default(cuid())
-  macAddress      String    @unique @map("mac_address")
-  mqttDeviceId    String?   @unique @map("mqtt_device_id")
   model           String    @default("mswbh")
   hotelId         String    @map("hotel_id")
   location        String?

@@ -38,8 +38,6 @@ export type Box = {
   id: string
   location: string
   status: string
-  macAddress: string
-  mqttDeviceId?: string | null
   hotel: { name: string }
   slotCount: number
   lastSeenAt?: string
@@ -63,8 +61,6 @@ export type BoxSlotsResponse = {
   id: string
   location: string
   status: string
-  macAddress?: string
-  mqttDeviceId?: string | null
   slots: SlotWithProduct[]
 }
 

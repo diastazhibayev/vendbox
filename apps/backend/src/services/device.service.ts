@@ -146,6 +146,8 @@ export async function sendDispenseCommand(
   slotNumber: number,
   options: SendCommandOptions = {},
 ): Promise<void> {
+  const mqttDeviceIdentifier = normalizeDeviceIdentifierForMqtt(deviceIdentifier)
+
   assertValidSlot(slotNumber)
 
   if (!process.env.MQTT_URL) {
@@ -168,8 +170,8 @@ export async function sendDispenseCommand(
     paramTime,
   }
 
-  const topic = `${MQTT_TOPIC_PREFIX}/update/${deviceIdentifier}`
-  const box = await findBoxByDeviceIdentifier(deviceIdentifier)
+  const topic = `${MQTT_TOPIC_PREFIX}/update/${mqttDeviceIdentifier}`
+  const box = await findBoxByDeviceIdentifier(mqttDeviceIdentifier)
 
   if (box) {
     await prisma.deviceEvent.create({
@@ -186,7 +188,7 @@ export async function sendDispenseCommand(
     })
   }
 
-  const ackWaiter = options.waitForAck ? createDeviceAckWaiter(deviceIdentifier, slotNumber, options) : null
+  const ackWaiter = options.waitForAck ? createDeviceAckWaiter(mqttDeviceIdentifier, slotNumber, options) : null
 
   try {
     await publish(topic, command)
@@ -248,11 +250,12 @@ function createDeviceAckWaiter(
 }
 
 async function handleDeviceMessage(topic: string, rawPayload: Buffer): Promise<void> {
-  const deviceIdentifier = extractDeviceIdentifier(topic)
-  if (!deviceIdentifier) {
+  const rawDeviceIdentifier = extractDeviceIdentifier(topic)
+  if (!rawDeviceIdentifier) {
     logger?.warn({ topic }, 'Ignoring MQTT message from unknown topic')
     return
   }
+  const deviceIdentifier = normalizeDeviceIdentifierForMqtt(rawDeviceIdentifier)
 
   const payload = parsePayload(rawPayload)
   if (!payload) {
@@ -368,15 +371,8 @@ function extractDeviceIdentifier(topic: string): string | null {
 }
 
 async function findBoxByDeviceIdentifier(deviceIdentifier: string) {
-  const mqttBox = await prisma.box.findFirst({
-    where: {
-      mqttDeviceId: { in: deviceIdentifierCandidates(deviceIdentifier) },
-    },
-  })
-  if (mqttBox) return mqttBox
-
-  for (const candidate of macAddressCandidates(deviceIdentifier)) {
-    const box = await prisma.box.findUnique({ where: { macAddress: candidate } })
+  for (const candidate of deviceIdentifierCandidates(deviceIdentifier)) {
+    const box = await prisma.box.findUnique({ where: { id: candidate } })
     if (box) return box
   }
 
@@ -392,14 +388,13 @@ async function findOrRegisterBox(deviceIdentifier: string) {
   const hotel = await findAutoRegisterHotel()
   if (!hotel) return null
 
-  const canonicalMacAddress = canonicalMacAddressForStorage(deviceIdentifier)
+  const canonicalDeviceId = canonicalDeviceIdForStorage(deviceIdentifier)
 
   const created = await prisma.box.create({
     data: {
-      macAddress: canonicalMacAddress,
-      mqttDeviceId: deviceIdentifier,
+      id: canonicalDeviceId,
       hotelId: hotel.id,
-      location: `Auto-registered ${canonicalMacAddress}`,
+      location: `Auto-registered ${canonicalDeviceId}`,
       status: 'online',
       lastSeenAt: new Date(),
       slots: {
@@ -412,7 +407,7 @@ async function findOrRegisterBox(deviceIdentifier: string) {
   })
 
   logger?.info(
-    { boxId: created.id, macAddress: created.macAddress, hotelId: hotel.id },
+    { boxId: created.id, hotelId: hotel.id },
     'Auto-registered MQTT box',
   )
 
@@ -428,26 +423,40 @@ async function findAutoRegisterHotel() {
     logger?.warn({ hotelId: configuredHotelId }, 'AUTO_REGISTER_HOTEL_ID does not match any hotel')
   }
 
-  return prisma.hotel.findFirst({ orderBy: { createdAt: 'asc' } })
-}
+  const hotel = await prisma.hotel.findFirst({ orderBy: { createdAt: 'asc' } })
+  if (!hotel) {
+    logger?.warn({ service: 'mqtt' }, 'Cannot auto-register MQTT box because no hotel exists')
+  }
 
-function macAddressCandidates(macAddress: string): string[] {
-  const compact = macAddress.replace(/[^a-fA-F0-9]/g, '').toUpperCase()
-  const colon = compact.length === 12 ? compact.match(/.{1,2}/g)?.join(':') : null
-  const original = macAddress.toUpperCase()
-
-  return Array.from(new Set([macAddress, original, compact, colon].filter((value): value is string => Boolean(value))))
+  return hotel
 }
 
 function deviceIdentifierCandidates(deviceIdentifier: string): string[] {
-  return Array.from(new Set([deviceIdentifier, deviceIdentifier.toUpperCase()]))
+  const normalized = normalizeDeviceIdentifierForMqtt(deviceIdentifier)
+  const compact = compactMacAddress(deviceIdentifier)
+  const colon = compact.length === 12 ? compact.match(/.{1,2}/g)?.join(':') : null
+
+  return Array.from(
+    new Set([deviceIdentifier, deviceIdentifier.toUpperCase(), normalized, compact, colon].filter((value): value is string => Boolean(value))),
+  )
 }
 
-function canonicalMacAddressForStorage(macAddress: string): string {
-  const compact = macAddress.replace(/[^a-fA-F0-9]/g, '').toUpperCase()
-  if (compact.length !== 12) return macAddress.toUpperCase()
+function canonicalDeviceIdForStorage(deviceIdentifier: string): string {
+  const compact = compactMacAddress(deviceIdentifier)
+  if (compact.length === 12) return compact
 
-  return compact.match(/.{1,2}/g)?.join(':') ?? macAddress.toUpperCase()
+  return deviceIdentifier.toUpperCase()
+}
+
+function normalizeDeviceIdentifierForMqtt(deviceIdentifier: string): string {
+  const compact = compactMacAddress(deviceIdentifier)
+  if (compact.length === 12) return compact
+
+  return deviceIdentifier.toUpperCase()
+}
+
+function compactMacAddress(value: string): string {
+  return value.replace(/[^a-fA-F0-9]/g, '').toUpperCase()
 }
 
 function parsePayload(rawPayload: Buffer): DeviceResponsePayload | null {

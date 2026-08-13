@@ -55,8 +55,6 @@ export async function statsRoutes(app: FastifyInstance): Promise<void> {
     return reply.send(
       boxes.map((box) => ({
         id: box.id,
-        macAddress: box.macAddress,
-        mqttDeviceId: box.mqttDeviceId,
         model: box.model,
         location: box.location,
         status: box.status,
@@ -235,8 +233,6 @@ export async function statsRoutes(app: FastifyInstance): Promise<void> {
           box: {
             select: {
               id: true,
-              macAddress: true,
-              mqttDeviceId: true,
               location: true,
               hotel: { select: { id: true, name: true } },
             },

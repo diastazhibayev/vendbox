@@ -89,16 +89,16 @@ async function main() {
 
   // Box
   const box = await prisma.box.upsert({
-    where: { macAddress: 'AA:BB:CC:DD:EE:FF' },
+    where: { id: 'AABBCCDDEEFF' },
     update: {},
     create: {
-      macAddress: 'AA:BB:CC:DD:EE:FF',
+      id: 'AABBCCDDEEFF',
       hotelId: hotel.id,
       location: 'Лобби, 1 этаж',
       status: 'offline',
     },
   })
-  console.log(`Box: ${box.macAddress} at ${box.location}`)
+  console.log(`Box: ${box.id} at ${box.location}`)
 
   // Slots 1-7
   for (let i = 0; i < 7; i++) {

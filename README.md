@@ -98,8 +98,8 @@ hotel-vend/
 - ✅ Restock App (управление слотами)
 - ✅ Stats Dashboard (аналитика)
 - ✅ Docker Compose для VPS
-- ⬜ Платежи — ожидаем ключи от CloudPayments KZ и Kaspi Pay
-- ⬜ MQTT команды — ожидаем подтверждение топиков от производителя MSWBH
+- ✅ TipTopPay payment widget + notifications
+- ✅ MQTT команды MSWBH через `/mqtt_km/user/update/{MAC}` и `/mqtt_km/user/get/{MAC}`
 
 
 cmpzxamq50007nz7awutqp6ms
