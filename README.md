@@ -99,7 +99,7 @@ hotel-vend/
 - ✅ Stats Dashboard (аналитика)
 - ✅ Docker Compose для VPS
 - ✅ TipTopPay payment widget + notifications
-- ✅ MQTT команды MSWBH через `/mqtt_km/user/update/{MAC}` и `/mqtt_km/user/get/{MAC}`
+- ✅ MQTT команды MSWBH: backend публикует в `/mqtt_km/user/get/{MAC}`, бокс публикует в `/mqtt_km/user/update/{MAC}`
 
 
 cmpzxamq50007nz7awutqp6ms

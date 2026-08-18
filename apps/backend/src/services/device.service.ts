@@ -44,7 +44,7 @@ type AckWaiter = {
 
 const COMMAND_QOS = 1
 const MQTT_TOPIC_PREFIX = process.env.MQTT_TOPIC_PREFIX ?? '/mqtt_km/user'
-const RESPONSE_TOPIC = `${MQTT_TOPIC_PREFIX}/get/+`
+const RESPONSE_TOPIC = `${MQTT_TOPIC_PREFIX}/update/+`
 const COMMAND_TIMEOUT_MS = 10_000
 const DEFAULT_PARAM_TIME_MS = 900
 const MAX_PARAM_TIME_MS = 5_000
@@ -170,7 +170,7 @@ export async function sendDispenseCommand(
     paramTime,
   }
 
-  const topic = `${MQTT_TOPIC_PREFIX}/update/${mqttDeviceIdentifier}`
+  const topic = `${MQTT_TOPIC_PREFIX}/get/${mqttDeviceIdentifier}`
   const box = await findBoxByDeviceIdentifier(mqttDeviceIdentifier)
 
   if (box) {
@@ -366,7 +366,7 @@ function assertValidSlot(slotNumber: number): void {
 
 function extractDeviceIdentifier(topic: string): string | null {
   const escapedPrefix = MQTT_TOPIC_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const match = topic.match(new RegExp(`^${escapedPrefix}/get/([^/]+)$`))
+  const match = topic.match(new RegExp(`^${escapedPrefix}/update/([^/]+)$`))
   return match?.[1] ?? null
 }
 
