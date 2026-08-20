@@ -83,21 +83,31 @@ export async function paymentRoutes(app: FastifyInstance): Promise<void> {
     if (!order) return reply.send({ code: 10 })
     if (!amountMatches(order.amount, body.Amount)) return reply.send({ code: 12 })
     if (body.Currency && body.Currency !== order.currency) return reply.send({ code: 12 })
+    if (order.status === 'pending' && order.slot.status !== 'available') return reply.send({ code: 13 })
 
     if (['dispensing', 'dispensed'].includes(order.status)) {
       return reply.send(TIPTOPPAY_SUCCESS)
     }
 
     const paymentId = body.TransactionId
-    const paidOrder = await prisma.order.update({
-      where: { id: order.id },
-      data: {
-        status: 'dispensing',
-        paymentMethod: 'tiptoppay',
-        paymentId,
-        paidAt: new Date(),
-      },
-      include: { box: true, slot: true },
+    const paidOrder = await prisma.$transaction(async (tx) => {
+      const updatedOrder = await tx.order.update({
+        where: { id: order.id },
+        data: {
+          status: 'dispensing',
+          paymentMethod: 'tiptoppay',
+          paymentId,
+          paidAt: new Date(),
+        },
+        include: { box: true, slot: true },
+      })
+
+      await tx.slot.update({
+        where: { id: updatedOrder.slotId },
+        data: { status: 'locked' },
+      })
+
+      return updatedOrder
     })
 
     try {
@@ -113,10 +123,16 @@ export async function paymentRoutes(app: FastifyInstance): Promise<void> {
       request.log.error({ error, orderId: paidOrder.id }, 'Failed to send dispense command after TipTopPay payment')
 
       if (error instanceof DeviceServiceError) {
-        await prisma.order.update({
-          where: { id: paidOrder.id },
-          data: { status: 'failed' },
-        })
+        await prisma.$transaction([
+          prisma.order.update({
+            where: { id: paidOrder.id },
+            data: { status: 'failed' },
+          }),
+          prisma.slot.update({
+            where: { id: paidOrder.slotId },
+            data: { status: 'available' },
+          }),
+        ])
       } else {
         throw error
       }

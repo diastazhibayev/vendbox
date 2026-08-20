@@ -5,6 +5,7 @@ import { prisma } from '../lib/prisma.js'
 const createOrderSchema = z.object({
   slotId: z.string().min(1),
 })
+const VENDABLE_SLOT_COUNT = 6
 
 export async function customerRoutes(app: FastifyInstance): Promise<void> {
   // GET /boxes/:id/slots - list available slots for a box
@@ -15,6 +16,7 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
       where: { id },
       include: {
         slots: {
+          where: { slotNumber: { lte: VENDABLE_SLOT_COUNT } },
           include: { product: true },
           orderBy: { slotNumber: 'asc' },
         },
@@ -76,6 +78,10 @@ export async function customerRoutes(app: FastifyInstance): Promise<void> {
 
     if (!slot.product) {
       return reply.code(409).send({ error: 'Slot has no product assigned' })
+    }
+
+    if (slot.slotNumber > VENDABLE_SLOT_COUNT) {
+      return reply.code(409).send({ error: 'Slot is not sellable' })
     }
 
     const order = await prisma.order.create({

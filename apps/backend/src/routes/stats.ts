@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify'
 import { prisma } from '../lib/prisma.js'
 import { requireManager } from '../middleware/auth.js'
 
+const VENDABLE_SLOT_COUNT = 6
+
 export async function statsRoutes(app: FastifyInstance): Promise<void> {
   // All routes require manager or owner role
   app.addHook('preHandler', requireManager)
@@ -62,7 +64,7 @@ export async function statsRoutes(app: FastifyInstance): Promise<void> {
         lastSeenAt: box.lastSeenAt,
         createdAt: box.createdAt,
         hotel: box.hotel,
-        slotCount: box._count.slots,
+        slotCount: Math.min(box._count.slots, VENDABLE_SLOT_COUNT),
         orderCount: box._count.orders,
       })),
     )
@@ -77,6 +79,7 @@ export async function statsRoutes(app: FastifyInstance): Promise<void> {
       include: {
         hotel: true,
         slots: {
+          where: { slotNumber: { lte: VENDABLE_SLOT_COUNT } },
           include: { product: true },
           orderBy: { slotNumber: 'asc' },
         },

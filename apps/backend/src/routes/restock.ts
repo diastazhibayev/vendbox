@@ -8,6 +8,7 @@ const updateSlotSchema = z.object({
   productId: z.string().min(1),
   status: z.enum(['available', 'occupied', 'empty', 'locked']).optional(),
 })
+const VENDABLE_SLOT_COUNT = 6
 
 /** Check that a worker's hotel scope covers the given hotelId. Managers/owners pass through. */
 async function checkHotelScope(
@@ -52,7 +53,7 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
         lastSeenAt: box.lastSeenAt,
         createdAt: box.createdAt,
         hotel: box.hotel,
-        slotCount: box._count.slots,
+        slotCount: Math.min(box._count.slots, VENDABLE_SLOT_COUNT),
       })),
     )
   })
@@ -67,6 +68,7 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
       include: {
         hotel: true,
         slots: {
+          where: { slotNumber: { lte: VENDABLE_SLOT_COUNT } },
           include: { product: true },
           orderBy: { slotNumber: 'asc' },
         },
@@ -195,7 +197,7 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
     const user = request.user
 
     const slotNumber = parseInt(slot, 10)
-    if (isNaN(slotNumber) || slotNumber < 1 || slotNumber > 7) {
+    if (isNaN(slotNumber) || slotNumber < 1 || slotNumber > VENDABLE_SLOT_COUNT) {
       return reply.code(400).send({ error: 'Invalid slot number' })
     }
 

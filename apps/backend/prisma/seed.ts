@@ -100,8 +100,8 @@ async function main() {
   })
   console.log(`Box: ${box.id} at ${box.location}`)
 
-  // Slots 1-7
-  for (let i = 0; i < 7; i++) {
+  // Slots 1-6. L7 is reserved for charger control.
+  for (let i = 0; i < 6; i++) {
     const slotNumber = i + 1
     await prisma.slot.upsert({
       where: {
@@ -116,7 +116,7 @@ async function main() {
       },
     })
   }
-  console.log('Slots 1-7 created')
+  console.log('Slots 1-6 created')
 
   console.log('\n--- Login Credentials ---')
   console.log('Owner:   admin@hotel.kz   / admin123')

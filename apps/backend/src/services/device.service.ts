@@ -48,10 +48,14 @@ const RESPONSE_TOPIC = `${MQTT_TOPIC_PREFIX}/update/+`
 const COMMAND_TIMEOUT_MS = 10_000
 const DEFAULT_PARAM_TIME_MS = 900
 const MAX_PARAM_TIME_MS = 5_000
+const VENDABLE_SLOT_COUNT = 6
 const AUTO_REGISTER_BOXES = process.env.AUTO_REGISTER_BOXES !== 'false'
+const BOX_OFFLINE_AFTER_MS = positiveNumber(process.env.BOX_OFFLINE_AFTER_MS, 10 * 60 * 1000)
+const BOX_OFFLINE_CHECK_MS = positiveNumber(process.env.BOX_OFFLINE_CHECK_MS, 60 * 1000)
 
 let client: MqttClient | null = null
 let logger: Logger | null = null
+let offlineWatchdog: NodeJS.Timeout | null = null
 const pendingCommands = new Map<string, PendingCommand[]>()
 
 export class DeviceServiceError extends Error {
@@ -73,6 +77,7 @@ export function isDeviceServiceConnected(): boolean {
 
 export async function startDeviceService(appLogger: Logger): Promise<void> {
   logger = appLogger
+  startOfflineWatchdog()
 
   const url = process.env.MQTT_URL
   if (!url) {
@@ -123,6 +128,11 @@ export async function startDeviceService(appLogger: Logger): Promise<void> {
 }
 
 export async function stopDeviceService(): Promise<void> {
+  if (offlineWatchdog) {
+    clearInterval(offlineWatchdog)
+    offlineWatchdog = null
+  }
+
   for (const commands of pendingCommands.values()) {
     for (const command of commands) {
       clearTimeout(command.timeout)
@@ -273,7 +283,7 @@ async function handleDeviceMessage(topic: string, rawPayload: Buffer): Promise<v
     prisma.box.update({
       where: { id: box.id },
       data: {
-        status: payload.paramValue === 'error' ? 'error' : 'online',
+        status: statusFromDevicePayload(payload),
         lastSeenAt: new Date(),
       },
     }),
@@ -312,13 +322,7 @@ async function resolveSuccessfulDispense(boxId: string, deviceIdentifier: string
 
   if (!order) return
 
-  await prisma.order.update({
-    where: { id: order.id },
-    data: {
-      status: 'dispensed',
-      dispensedAt: new Date(),
-    },
-  })
+  await markOrderDispensedAndSlotEmpty(order.id, order.slotId)
 }
 
 async function resolvePendingCommand(deviceIdentifier: string, paramCode: string): Promise<boolean> {
@@ -333,20 +337,40 @@ async function resolvePendingCommand(deviceIdentifier: string, paramCode: string
   clearTimeout(command.timeout)
 
   if (command.orderId) {
-    await prisma.order.updateMany({
+    const order = await prisma.order.findUnique({
+      where: { id: command.orderId },
+      select: { id: true, slotId: true, status: true },
+    })
+
+    if (order && ['paid', 'dispensing'].includes(order.status)) {
+      await markOrderDispensedAndSlotEmpty(order.id, order.slotId)
+    }
+  }
+
+  command.resolve()
+  return true
+}
+
+async function markOrderDispensedAndSlotEmpty(orderId: string, slotId: string): Promise<void> {
+  await prisma.$transaction([
+    prisma.order.updateMany({
       where: {
-        id: command.orderId,
+        id: orderId,
         status: { in: ['paid', 'dispensing'] },
       },
       data: {
         status: 'dispensed',
         dispensedAt: new Date(),
       },
-    })
-  }
-
-  command.resolve()
-  return true
+    }),
+    prisma.slot.update({
+      where: { id: slotId },
+      data: {
+        status: 'empty',
+        productId: null,
+      },
+    }),
+  ])
 }
 
 function removePendingCommand(key: string, command: PendingCommand): void {
@@ -359,8 +383,8 @@ function removePendingCommand(key: string, command: PendingCommand): void {
 }
 
 function assertValidSlot(slotNumber: number): void {
-  if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > 7) {
-    throw new DeviceServiceError('Slot number must be between 1 and 7', 'INVALID_SLOT')
+  if (!Number.isInteger(slotNumber) || slotNumber < 1 || slotNumber > VENDABLE_SLOT_COUNT) {
+    throw new DeviceServiceError(`Slot number must be between 1 and ${VENDABLE_SLOT_COUNT}`, 'INVALID_SLOT')
   }
 }
 
@@ -395,10 +419,10 @@ async function findOrRegisterBox(deviceIdentifier: string) {
       id: canonicalDeviceId,
       hotelId: hotel.id,
       location: `Auto-registered ${canonicalDeviceId}`,
-      status: 'online',
+      status: statusFromDevicePayload({ paramValue: 'online' }),
       lastSeenAt: new Date(),
       slots: {
-        create: Array.from({ length: 7 }, (_, index) => ({
+        create: Array.from({ length: VENDABLE_SLOT_COUNT }, (_, index) => ({
           slotNumber: index + 1,
           status: 'empty',
         })),
@@ -431,6 +455,65 @@ async function findAutoRegisterHotel() {
   return hotel
 }
 
+function startOfflineWatchdog(): void {
+  if (offlineWatchdog) return
+
+  void markStaleBoxesOffline()
+  offlineWatchdog = setInterval(() => {
+    void markStaleBoxesOffline()
+  }, BOX_OFFLINE_CHECK_MS)
+}
+
+async function markStaleBoxesOffline(): Promise<void> {
+  const cutoff = new Date(Date.now() - BOX_OFFLINE_AFTER_MS)
+
+  try {
+    const staleBoxes = await prisma.box.findMany({
+      where: {
+        status: 'online',
+        lastSeenAt: { lt: cutoff },
+      },
+      select: { id: true, lastSeenAt: true },
+    })
+
+    if (staleBoxes.length === 0) return
+
+    await prisma.$transaction(
+      staleBoxes.flatMap((box) => [
+        prisma.box.update({
+          where: { id: box.id },
+          data: { status: 'offline' },
+        }),
+        prisma.deviceEvent.create({
+          data: {
+            boxId: box.id,
+            eventType: 'device_status',
+            payload: {
+              status: 'offline',
+              reason: 'last_seen_timeout',
+              lastSeenAt: box.lastSeenAt?.toISOString() ?? null,
+              offlineAfterMs: BOX_OFFLINE_AFTER_MS,
+            },
+          },
+        }),
+      ]),
+    )
+
+    logger?.info({ count: staleBoxes.length, cutoff }, 'Marked stale boxes offline')
+  } catch (error) {
+    logger?.error({ error }, 'Failed to mark stale boxes offline')
+  }
+}
+
+function statusFromDevicePayload(payload: DeviceResponsePayload): string {
+  const paramValue = typeof payload.paramValue === 'string' ? payload.paramValue.toLowerCase() : null
+
+  if (paramValue === 'error' || paramValue === 'fail' || paramValue === 'failed') return 'error'
+  if (paramValue === 'offline' || paramValue === 'disconnected') return 'offline'
+
+  return 'online'
+}
+
 function deviceIdentifierCandidates(deviceIdentifier: string): string[] {
   const normalized = normalizeDeviceIdentifierForMqtt(deviceIdentifier)
   const compact = compactMacAddress(deviceIdentifier)
@@ -459,6 +542,11 @@ function compactMacAddress(value: string): string {
   return value.replace(/[^a-fA-F0-9]/g, '').toUpperCase()
 }
 
+function positiveNumber(value: string | undefined, fallback: number): number {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback
+}
+
 function parsePayload(rawPayload: Buffer): DeviceResponsePayload | null {
   try {
     const parsed: unknown = JSON.parse(rawPayload.toString('utf8'))
@@ -473,6 +561,6 @@ function pendingKey(deviceIdentifier: string, paramCode: string): string {
 }
 
 function slotNumberFromParamCode(paramCode: string): number | null {
-  const match = paramCode.match(/^L([1-7])$/)
+  const match = paramCode.match(/^L([1-6])$/)
   return match ? Number(match[1]) : null
 }
