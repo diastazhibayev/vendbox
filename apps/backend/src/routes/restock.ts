@@ -191,15 +191,11 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
     })
   })
 
-  // POST /boxes/:id/unlock/:slot - send force-unlock command (MQTT stub)
+  // POST /boxes/:id/unlock/:slot - send force-unlock command.
+  // The last path segment accepts either a physical slot number (1-6) or a slot id.
   app.post('/boxes/:id/unlock/:slot', async (request, reply) => {
     const { id, slot } = request.params as { id: string; slot: string }
     const user = request.user
-
-    const slotNumber = parseInt(slot, 10)
-    if (isNaN(slotNumber) || slotNumber < 1 || slotNumber > VENDABLE_SLOT_COUNT) {
-      return reply.code(400).send({ error: 'Invalid slot number' })
-    }
 
     const box = await prisma.box.findUnique({ where: { id } })
     if (!box) {
@@ -209,11 +205,18 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
     const allowed = await checkHotelScope(reply, user, box.hotelId)
     if (!allowed) return
 
+    const targetSlot = await resolveUnlockSlot(box.id, slot)
+    if (!targetSlot) {
+      return reply.code(400).send({ error: `Slot must be a sellable slot between 1 and ${VENDABLE_SLOT_COUNT}` })
+    }
+
     try {
-      await sendDispenseCommand(box.id, slotNumber, {
+      await sendDispenseCommand(box.id, targetSlot.slotNumber, {
         eventType: 'force_unlock',
         metadata: {
-          slotNumber,
+          slotNumber: targetSlot.slotNumber,
+          slotId: targetSlot.id,
+          slotStatus: targetSlot.status,
           triggeredBy: user.email,
         },
       })
@@ -239,4 +242,32 @@ export async function restockRoutes(app: FastifyInstance): Promise<void> {
 
     return reply.send(products)
   })
+}
+
+async function resolveUnlockSlot(boxId: string, slot: string): Promise<{ id: string; slotNumber: number; status: string } | null> {
+  const slotNumber = Number(slot)
+
+  if (Number.isInteger(slotNumber)) {
+    if (slotNumber < 1 || slotNumber > VENDABLE_SLOT_COUNT) return null
+
+    const targetSlot = await prisma.slot.findUnique({
+      where: {
+        boxId_slotNumber: { boxId, slotNumber },
+      },
+      select: { id: true, slotNumber: true, status: true },
+    })
+
+    return targetSlot
+  }
+
+  const targetSlot = await prisma.slot.findFirst({
+    where: {
+      id: slot,
+      boxId,
+      slotNumber: { lte: VENDABLE_SLOT_COUNT },
+    },
+    select: { id: true, slotNumber: true, status: true },
+  })
+
+  return targetSlot
 }

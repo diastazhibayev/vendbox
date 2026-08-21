@@ -21,7 +21,10 @@ function SlotButton({ slot, onTap, onUnlock }: {
       <div className="flex items-center justify-between">
         <span className="text-xs font-bold">Слот {slot.slotNumber}</span>
         <button
-          onClick={onUnlock}
+          onClick={(event) => {
+            event.stopPropagation()
+            onUnlock()
+          }}
           title="Открыть принудительно"
           className="text-xs opacity-50 hover:opacity-100"
         >
@@ -59,6 +62,10 @@ export default function SlotGridPage() {
     onSuccess: () => {
       setToast('Команда отправлена')
       setTimeout(() => setToast(''), 2500)
+    },
+    onError: (error: Error) => {
+      setToast(error.message)
+      setTimeout(() => setToast(''), 3500)
     },
   })
 

@@ -8,12 +8,15 @@ const STATUS_BADGE: Record<string, string> = {
   dispensing: 'bg-blue-100 text-blue-700',
   dispensed:  'bg-green-100 text-green-700',
   failed:     'bg-red-100 text-red-700',
+  dispense_failed: 'bg-red-100 text-red-700',
+  capture_failed:  'bg-red-100 text-red-700',
   refunded:   'bg-gray-100 text-gray-500',
 }
 
 const STATUS_LABELS: Record<string, string> = {
   pending: 'Ожидание', paid: 'Оплачен', dispensing: 'Открывается',
-  dispensed: 'Выдан', failed: 'Ошибка', refunded: 'Возврат',
+  dispensed: 'Выдан', failed: 'Ошибка', dispense_failed: 'Не выдан',
+  capture_failed: 'Ошибка списания', refunded: 'Возврат',
 }
 
 export default function OrdersPage() {

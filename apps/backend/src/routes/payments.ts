@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import { prisma } from '../lib/prisma.js'
 import { DeviceServiceError, sendDispenseCommand } from '../services/device.service.js'
+import { isTipTopPayDualSchema, voidTipTopPayPayment } from '../services/tiptoppay.service.js'
 
 type TipTopPayBody = Record<string, string>
 
@@ -123,6 +124,14 @@ export async function paymentRoutes(app: FastifyInstance): Promise<void> {
       request.log.error({ error, orderId: paidOrder.id }, 'Failed to send dispense command after TipTopPay payment')
 
       if (error instanceof DeviceServiceError) {
+        if (isTipTopPayDualSchema() && paymentId) {
+          try {
+            await voidTipTopPayPayment(paymentId)
+          } catch (voidError) {
+            request.log.error({ error: voidError, orderId: paidOrder.id, paymentId }, 'Failed to void TipTopPay dual payment after MQTT command failure')
+          }
+        }
+
         await prisma.$transaction([
           prisma.order.update({
             where: { id: paidOrder.id },

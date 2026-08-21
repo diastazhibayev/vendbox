@@ -1,5 +1,6 @@
 import mqtt, { type IClientOptions, type MqttClient } from 'mqtt'
 import { prisma } from '../lib/prisma.js'
+import { confirmTipTopPayPayment, isTipTopPayDualSchema, voidTipTopPayPayment } from './tiptoppay.service.js'
 
 type Logger = {
   debug: (obj: unknown, msg?: string) => void
@@ -52,10 +53,13 @@ const VENDABLE_SLOT_COUNT = 6
 const AUTO_REGISTER_BOXES = process.env.AUTO_REGISTER_BOXES !== 'false'
 const BOX_OFFLINE_AFTER_MS = positiveNumber(process.env.BOX_OFFLINE_AFTER_MS, 10 * 60 * 1000)
 const BOX_OFFLINE_CHECK_MS = positiveNumber(process.env.BOX_OFFLINE_CHECK_MS, 60 * 1000)
+const DISPENSE_TIMEOUT_MS = positiveNumber(process.env.DISPENSE_TIMEOUT_MS, 2 * 60 * 1000)
+const DISPENSE_TIMEOUT_CHECK_MS = positiveNumber(process.env.DISPENSE_TIMEOUT_CHECK_MS, 30 * 1000)
 
 let client: MqttClient | null = null
 let logger: Logger | null = null
 let offlineWatchdog: NodeJS.Timeout | null = null
+let dispenseTimeoutWatchdog: NodeJS.Timeout | null = null
 const pendingCommands = new Map<string, PendingCommand[]>()
 
 export class DeviceServiceError extends Error {
@@ -78,6 +82,7 @@ export function isDeviceServiceConnected(): boolean {
 export async function startDeviceService(appLogger: Logger): Promise<void> {
   logger = appLogger
   startOfflineWatchdog()
+  startDispenseTimeoutWatchdog()
 
   const url = process.env.MQTT_URL
   if (!url) {
@@ -131,6 +136,10 @@ export async function stopDeviceService(): Promise<void> {
   if (offlineWatchdog) {
     clearInterval(offlineWatchdog)
     offlineWatchdog = null
+  }
+  if (dispenseTimeoutWatchdog) {
+    clearInterval(dispenseTimeoutWatchdog)
+    dispenseTimeoutWatchdog = null
   }
 
   for (const commands of pendingCommands.values()) {
@@ -322,7 +331,7 @@ async function resolveSuccessfulDispense(boxId: string, deviceIdentifier: string
 
   if (!order) return
 
-  await markOrderDispensedAndSlotEmpty(order.id, order.slotId)
+  await completeDispenseAfterDeviceSuccess(order)
 }
 
 async function resolvePendingCommand(deviceIdentifier: string, paramCode: string): Promise<boolean> {
@@ -339,16 +348,37 @@ async function resolvePendingCommand(deviceIdentifier: string, paramCode: string
   if (command.orderId) {
     const order = await prisma.order.findUnique({
       where: { id: command.orderId },
-      select: { id: true, slotId: true, status: true },
     })
 
     if (order && ['paid', 'dispensing'].includes(order.status)) {
-      await markOrderDispensedAndSlotEmpty(order.id, order.slotId)
+      await completeDispenseAfterDeviceSuccess(order)
     }
   }
 
   command.resolve()
   return true
+}
+
+type OrderForDispenseCompletion = {
+  id: string
+  slotId: string
+  amount: unknown
+  paymentMethod: string | null
+  paymentId: string | null
+}
+
+async function completeDispenseAfterDeviceSuccess(order: OrderForDispenseCompletion): Promise<void> {
+  if (isTipTopPayDualOrder(order)) {
+    try {
+      await confirmTipTopPayPayment(order.paymentId, order.amount)
+    } catch (error) {
+      logger?.error({ error, orderId: order.id, paymentId: order.paymentId }, 'TipTopPay dual capture failed after device success')
+      await markOrderCaptureFailedAndSlotEmpty(order.id, order.slotId)
+      return
+    }
+  }
+
+  await markOrderDispensedAndSlotEmpty(order.id, order.slotId)
 }
 
 async function markOrderDispensedAndSlotEmpty(orderId: string, slotId: string): Promise<void> {
@@ -371,6 +401,32 @@ async function markOrderDispensedAndSlotEmpty(orderId: string, slotId: string): 
       },
     }),
   ])
+}
+
+async function markOrderCaptureFailedAndSlotEmpty(orderId: string, slotId: string): Promise<void> {
+  await prisma.$transaction([
+    prisma.order.updateMany({
+      where: {
+        id: orderId,
+        status: { in: ['paid', 'dispensing'] },
+      },
+      data: {
+        status: 'capture_failed',
+        dispensedAt: new Date(),
+      },
+    }),
+    prisma.slot.update({
+      where: { id: slotId },
+      data: {
+        status: 'empty',
+        productId: null,
+      },
+    }),
+  ])
+}
+
+function isTipTopPayDualOrder(order: OrderForDispenseCompletion): order is OrderForDispenseCompletion & { paymentId: string } {
+  return isTipTopPayDualSchema() && order.paymentMethod === 'tiptoppay' && Boolean(order.paymentId)
 }
 
 function removePendingCommand(key: string, command: PendingCommand): void {
@@ -462,6 +518,73 @@ function startOfflineWatchdog(): void {
   offlineWatchdog = setInterval(() => {
     void markStaleBoxesOffline()
   }, BOX_OFFLINE_CHECK_MS)
+}
+
+function startDispenseTimeoutWatchdog(): void {
+  if (dispenseTimeoutWatchdog) return
+
+  void resolveTimedOutDispenses()
+  dispenseTimeoutWatchdog = setInterval(() => {
+    void resolveTimedOutDispenses()
+  }, DISPENSE_TIMEOUT_CHECK_MS)
+}
+
+async function resolveTimedOutDispenses(): Promise<void> {
+  const cutoff = new Date(Date.now() - DISPENSE_TIMEOUT_MS)
+
+  try {
+    const orders = await prisma.order.findMany({
+      where: {
+        status: 'dispensing',
+        paidAt: { lt: cutoff },
+      },
+      include: { box: true, slot: true },
+    })
+
+    for (const order of orders) {
+      if (isTipTopPayDualOrder(order)) {
+        try {
+          await voidTipTopPayPayment(order.paymentId)
+        } catch (error) {
+          logger?.error({ error, orderId: order.id, paymentId: order.paymentId }, 'TipTopPay dual void failed after dispense timeout')
+          continue
+        }
+      }
+
+      await prisma.$transaction([
+        prisma.order.updateMany({
+          where: {
+            id: order.id,
+            status: 'dispensing',
+          },
+          data: {
+            status: 'dispense_failed',
+          },
+        }),
+        prisma.slot.update({
+          where: { id: order.slotId },
+          data: { status: 'locked' },
+        }),
+        prisma.deviceEvent.create({
+          data: {
+            boxId: order.boxId,
+            eventType: 'dispense_timeout',
+            payload: {
+              orderId: order.id,
+              slotNumber: order.slot.slotNumber,
+              paymentMethod: order.paymentMethod,
+              paymentId: order.paymentId,
+              timeoutMs: DISPENSE_TIMEOUT_MS,
+            },
+          },
+        }),
+      ])
+
+      logger?.warn({ orderId: order.id, boxId: order.boxId }, 'Marked dispense as failed after timeout')
+    }
+  } catch (error) {
+    logger?.error({ error }, 'Failed to resolve timed out dispenses')
+  }
 }
 
 async function markStaleBoxesOffline(): Promise<void> {
